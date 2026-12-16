@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from app.vmbhyve import guest as guest_module
+
+
+def _fake_run(returncode: int, stdout: str):
+    return lambda *a, **k: type("R", (), {"returncode": returncode, "stdout": stdout})()
+
+
+def test_is_running_false_when_vmm_device_missing(monkeypatch):
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: False)
+    called = []
+    monkeypatch.setattr(guest_module.subprocess, "run", lambda *a, **k: called.append(1))
+
+    assert guest_module._is_running("ghost") is False
+    assert called == []  # no point pgrep-ing if the device isn't even there
+
+
+def test_is_running_false_when_vmm_device_stale_no_process(monkeypatch):
+    # The exact bug this reproduces: a vmm device left over with no real
+    # bhyve process behind it (confirmed on testvm — a force-poweroff or
+    # crash can leave this state) used to read as "running" just because
+    # the device existed.
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(1, ""))
+
+    assert guest_module._is_running("ghost") is False
+
+
+def test_is_running_true_when_vmm_exists_and_process_alive(monkeypatch):
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(0, "1234\n"))
+
+    assert guest_module._is_running("web1") is True
+
+
+def _make_guest(guest_dir, conf_text):
+    guest_dir.mkdir()
+    (guest_dir / f"{guest_dir.name}.conf").write_text(conf_text)
+    g = guest_module.load_guest(guest_dir.parent, guest_dir.name)
+    assert g is not None
+    return g
+
+
+def test_disks_reports_size_and_dev(tmp_path):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    (guest_dir / "disk0.img").write_bytes(b"x" * 1024)
+    (guest_dir / "web1.conf").write_text(
+        'cpu="2"\nmemory="1G"\ndisk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+    g = guest_module.load_guest(tmp_path, "web1")
+    assert g is not None
+
+    assert g.disks == [
+        guest_module.DiskInfo(index=0, type="virtio-blk", dev="file", name="disk0.img", size_bytes=1024)
+    ]
+
+
+def test_disks_custom_dev_resolves_absolute_path(tmp_path, tmp_path_factory):
+    other = tmp_path_factory.mktemp("otherpool")
+    disk = other / "web1-disk1.img"
+    disk.write_bytes(b"x" * 2048)
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    (guest_dir / "web1.conf").write_text(
+        'cpu="2"\nmemory="1G"\n'
+        'disk0_type="virtio-blk"\ndisk0_dev="custom"\n'
+        f'disk0_name="{disk}"\n'
+    )
+    g = guest_module.load_guest(tmp_path, "web1")
+    assert g is not None
+
+    assert g.disks == [
+        guest_module.DiskInfo(index=0, type="virtio-blk", dev="custom", name=str(disk), size_bytes=2048)
+    ]
+
+
+def test_disks_missing_file_has_no_size(tmp_path):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    (guest_dir / "web1.conf").write_text(
+        'cpu="2"\nmemory="1G"\ndisk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+    g = guest_module.load_guest(tmp_path, "web1")
+    assert g is not None
+
+    assert g.disks[0].size_bytes is None
+
+
+def test_networks_and_switches(tmp_path):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    (guest_dir / "web1.conf").write_text(
+        'cpu="2"\nmemory="1G"\n'
+        'network0_type="virtio-net"\nnetwork0_switch="public"\nnetwork0_mac="58:9c:fc:00:00:01"\n'
+        'network1_type="virtio-net"\nnetwork1_switch="dmz"\n'
+    )
+    g = guest_module.load_guest(tmp_path, "web1")
+    assert g is not None
+
+    assert g.networks == [
+        guest_module.NetworkInterface(index=0, type="virtio-net", switch="public", mac="58:9c:fc:00:00:01"),
+        guest_module.NetworkInterface(index=1, type="virtio-net", switch="dmz", mac=None),
+    ]
+    assert g.switches == ["public", "dmz"]
+
+
+def test_list_guests_aggregates_across_datastores(tmp_path_factory):
+    ds1 = tmp_path_factory.mktemp("ds1")
+    ds2 = tmp_path_factory.mktemp("ds2")
+    _make_guest(ds1 / "web1", 'cpu="2"\nmemory="1G"\n')
+    _make_guest(ds2 / "web2", 'cpu="4"\nmemory="2G"\n')
+
+    guests = guest_module.list_guests([ds1, ds2])
+
+    assert [g.name for g in guests] == ["web1", "web2"]  # sorted by name
+
+
+def test_list_guests_same_name_in_two_datastores_first_wins(tmp_path_factory):
+    ds1 = tmp_path_factory.mktemp("ds1")
+    ds2 = tmp_path_factory.mktemp("ds2")
+    _make_guest(ds1 / "web1", 'cpu="2"\nmemory="1G"\n')
+    _make_guest(ds2 / "web1", 'cpu="4"\nmemory="4G"\n')
+
+    guests = guest_module.list_guests([ds1, ds2])
+
+    assert len(guests) == 1
+    assert guests[0].cpu == "2"  # ds1 (listed first) wins
+
+
+def test_find_guest_datastore_searches_in_order(tmp_path_factory):
+    ds1 = tmp_path_factory.mktemp("ds1")
+    ds2 = tmp_path_factory.mktemp("ds2")
+    _make_guest(ds2 / "web2", 'cpu="2"\nmemory="1G"\n')
+
+    assert guest_module.find_guest_datastore([ds1, ds2], "web2") == ds2
+    assert guest_module.find_guest_datastore([ds1, ds2], "missing") is None
+
+
+def test_find_guest_datastore_rejects_invalid_name(tmp_path_factory):
+    ds1 = tmp_path_factory.mktemp("ds1")
+    assert guest_module.find_guest_datastore([ds1], "../etc") is None

@@ -1,0 +1,19 @@
+# Install as /usr/local/etc/bhyad/bhyad.yaml, root-owned, chmod 600 (it
+# holds the database password in plaintext). See README.md's
+# "Configuration" section for the full key reference.
+
+database:
+  url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
+
+keycloak:
+  issuer: "https://kc.example.com/realms/bhyad"
+  audience: "bhyad-api"
+  # jwks_url: "https://kc.example.com/custom-jwks"   # optional override
+
+# roles:                # optional — these are the defaults
+#   viewer: vm-viewer
+#   operator: vm-operator
+
+# cors_origins:          # optional — these are the defaults
+#   - http://localhost:5173
+#   - http://127.0.0.1:5173

@@ -5,12 +5,24 @@ import pytest
 from app.vmbhyve import actions, bhyve, netconf
 
 
+class FakeProcess:
+    def __init__(self, pid: int, exited: bool = False):
+        self.pid = pid
+        self._exited = exited
+
+    def poll(self):
+        return 1 if self._exited else None
+
+
 class FakeLaunch:
-    calls: list[list[str]] = []
+    def __init__(self, pid: int = 4242, exited: bool = False):
+        self.calls: list[list[str]] = []
+        self.pid = pid
+        self.exited = exited
 
     def __call__(self, argv, log_path):
         self.calls.append(argv)
-        return 4242
+        return FakeProcess(self.pid, self.exited)
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +30,7 @@ def firmware_dir(tmp_path_factory, monkeypatch):
     fw = tmp_path_factory.mktemp("firmware")
     (fw / "BHYVE_UEFI.fd").write_bytes(b"code")
     monkeypatch.setattr(bhyve, "_UEFI_FIRMWARE_DIR", fw)
+    monkeypatch.setattr(actions.time, "sleep", lambda seconds: None)
 
 
 @pytest.fixture
@@ -46,14 +59,14 @@ def test_start_guest_launches_bhyve_and_writes_state(guest, monkeypatch):
     assert argv[-1] == "web1"
     assert any("tap7" in part for part in argv)
 
-    assert (guest_dir / "freedash.pid").read_text() == "4242"
-    assert (guest_dir / "freedash.taps").read_text().strip() == "tap7"
+    assert (guest_dir / "bhyad.pid").read_text() == "4242"
+    assert (guest_dir / "bhyad.taps").read_text().strip() == "tap7"
     assert (guest_dir / "run.lock").exists()
 
 
 def test_start_guest_rejects_already_running(guest, monkeypatch):
     datastore_path, guest_dir = guest
-    (guest_dir / "freedash.pid").write_text("123")
+    (guest_dir / "bhyad.pid").write_text("123")
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
     monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
 
@@ -63,8 +76,8 @@ def test_start_guest_rejects_already_running(guest, monkeypatch):
 
 def test_start_guest_cleans_up_stale_state_first(guest, monkeypatch):
     datastore_path, guest_dir = guest
-    (guest_dir / "freedash.pid").write_text("123")
-    (guest_dir / "freedash.taps").write_text("tap9\n")
+    (guest_dir / "bhyad.pid").write_text("123")
+    (guest_dir / "bhyad.taps").write_text("tap9\n")
     (guest_dir / "run.lock").write_text("oldhost")
     (guest_dir / "console").write_text("vnc=0.0.0.0:5900\n")
 
@@ -79,12 +92,77 @@ def test_start_guest_cleans_up_stale_state_first(guest, monkeypatch):
 
     assert destroyed == ["tap9"]
     assert (guest_dir / "run.lock").read_text() != "oldhost"
-    assert (guest_dir / "freedash.taps").read_text().strip() == "tap10"
+    assert (guest_dir / "bhyad.taps").read_text().strip() == "tap10"
+
+
+def test_start_guest_retries_on_port_race(guest, monkeypatch, tmp_path):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+    destroyed = []
+    monkeypatch.setattr(netconf, "destroy_tap", lambda tap: destroyed.append(tap))
+    bhyvectl_calls = []
+    monkeypatch.setattr(
+        actions.subprocess, "run", lambda argv, **kwargs: bhyvectl_calls.append(argv)
+    )
+
+    attempts = iter([FakeProcess(1111, exited=True), FakeProcess(2222, exited=False)])
+
+    def launch(argv, log_path):
+        log_path.write_bytes(b"fbuf: bind: Address already in use\n")
+        return next(attempts)
+
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+
+    actions.start_guest(datastore_path, "web1")
+
+    assert (guest_dir / "bhyad.pid").read_text() == "2222"
+    assert destroyed == ["tap7"]  # the failed attempt's tap was torn down
+    assert any(argv[0] == "bhyvectl" for argv in bhyvectl_calls)
+
+
+def test_start_guest_gives_up_after_max_attempts(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+    monkeypatch.setattr(netconf, "destroy_tap", lambda tap: None)
+    monkeypatch.setattr(actions.subprocess, "run", lambda argv, **kwargs: None)
+
+    def launch(argv, log_path):
+        log_path.write_bytes(b"Address already in use\n")
+        return FakeProcess(9999, exited=True)
+
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+
+    with pytest.raises(actions.VmActionError, match="bhyve exited immediately"):
+        actions.start_guest(datastore_path, "web1")
+
+
+def test_start_guest_does_not_retry_unrelated_crash(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+    monkeypatch.setattr(netconf, "destroy_tap", lambda tap: None)
+    monkeypatch.setattr(actions.subprocess, "run", lambda argv, **kwargs: None)
+
+    calls = []
+
+    def launch(argv, log_path):
+        calls.append(argv)
+        log_path.write_bytes(b"some unrelated fatal bhyve error\n")
+        return FakeProcess(9999, exited=True)
+
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+
+    with pytest.raises(actions.VmActionError, match="unrelated fatal bhyve error"):
+        actions.start_guest(datastore_path, "web1")
+
+    assert len(calls) == 1  # no retry for a non-port-race failure
 
 
 def test_stop_guest_sends_sigterm_twice(guest, monkeypatch):
     datastore_path, guest_dir = guest
-    (guest_dir / "freedash.pid").write_text("555")
+    (guest_dir / "bhyad.pid").write_text("555")
 
     signals = []
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
@@ -105,9 +183,438 @@ def test_stop_guest_not_running_raises(guest, monkeypatch):
         actions.stop_guest(datastore_path, "web1")
 
 
+def test_force_poweroff_runs_bhyvectl(guest, monkeypatch):
+    datastore_path, _ = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "_find_live_pid", lambda guest_dir, name: 4242)
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return actions.subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(actions.subprocess, "run", fake_run)
+
+    actions.force_poweroff(datastore_path, "web1")
+
+    assert calls == [["bhyvectl", "--vm=web1", "--force-poweroff"]]
+
+
+def test_force_poweroff_not_running_raises(guest, monkeypatch):
+    datastore_path, _ = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+
+    with pytest.raises(actions.VmActionError, match="not running"):
+        actions.force_poweroff(datastore_path, "web1")
+
+
+def test_force_poweroff_raises_on_bhyvectl_failure(guest, monkeypatch):
+    datastore_path, _ = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "_find_live_pid", lambda guest_dir, name: 4242)
+    monkeypatch.setattr(
+        actions.subprocess,
+        "run",
+        lambda argv, **kwargs: actions.subprocess.CompletedProcess(argv, 1, stdout="", stderr="nope"),
+    )
+
+    with pytest.raises(actions.VmActionError, match="nope"):
+        actions.force_poweroff(datastore_path, "web1")
+
+
+def test_force_poweroff_destroys_stale_device_when_no_process(guest, monkeypatch):
+    # The exact bug this reproduces: a vmm device left over with no real
+    # bhyve process behind it (e.g. it crashed or exited mid-transition —
+    # see testvm's recurring installer-environment flakiness). Real
+    # bhyvectl --force-poweroff against a device in that state fails with
+    # errno 37/EALREADY, since it's built to power off a *running* VM.
+    datastore_path, _ = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "_find_live_pid", lambda guest_dir, name: None)
+    calls = []
+    monkeypatch.setattr(
+        actions.subprocess,
+        "run",
+        lambda argv, **kwargs: calls.append(argv)
+        or actions.subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
+
+    actions.force_poweroff(datastore_path, "web1")  # must not raise
+
+    assert calls == [["bhyvectl", "--vm=web1", "--destroy"]]
+
+
+def test_restart_guest_waits_then_starts(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("555")
+
+    vmm_calls = {"n": 0}
+
+    def fake_vmm_exists(name):
+        vmm_calls["n"] += 1
+        # "running" for the stop_guest pre-check and the first poll, then
+        # "gone" — simulating the guest actually finishing its shutdown.
+        return vmm_calls["n"] <= 2
+
+    monkeypatch.setattr(actions, "_vmm_exists", fake_vmm_exists)
+    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(actions, "_launch_bhyve", FakeLaunch(pid=4242))
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+
+    actions.restart_guest(datastore_path, "web1")
+
+    assert (guest_dir / "bhyad.pid").read_text() == "4242"
+
+
+def test_restart_guest_raises_if_guest_never_powers_off(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("555")
+
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)  # never actually stops
+    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(actions, "_RESTART_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(actions, "_RESTART_POLL_SECONDS", 0.01)
+
+    with pytest.raises(actions.VmActionError, match="didn't power off"):
+        actions.restart_guest(datastore_path, "web1")
+
+
+def test_create_guest_writes_conf_and_allocates_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    actions.create_guest(
+        tmp_path,
+        "newvm",
+        cpu="4",
+        memory="2G",
+        disks=[{"size": "10G", "directory": None}],
+        switch="public",
+        graphics=True,
+    )
+
+    guest_dir = tmp_path / "newvm"
+    conf = (guest_dir / "newvm.conf").read_text()
+    assert 'cpu="4"' in conf
+    assert 'memory="2G"' in conf
+    assert 'network0_switch="public"' in conf
+    assert 'graphics="yes"' in conf
+    assert (guest_dir / "disk0.img").exists()
+
+
+def test_create_guest_multiple_disks_and_custom_directory(tmp_path, monkeypatch, tmp_path_factory):
+    other_dir = tmp_path_factory.mktemp("otherpool")
+
+    actions.create_guest(
+        tmp_path,
+        "newvm",
+        cpu="2",
+        memory="1G",
+        disks=[{"size": "10G", "directory": None}, {"size": "20G", "directory": str(other_dir)}],
+        switch=None,
+        graphics=False,
+    )
+
+    guest_dir = tmp_path / "newvm"
+    conf = (guest_dir / "newvm.conf").read_text()
+    assert 'disk0_type="virtio-blk"' in conf
+    assert 'disk0_name="disk0.img"' in conf
+    assert "disk0_dev" not in conf
+    assert 'disk1_dev="custom"' in conf
+    assert f'disk1_name="{other_dir}/newvm-disk1.img"' in conf
+    assert (guest_dir / "disk0.img").exists()
+    assert (other_dir / "newvm-disk1.img").exists()
+
+
+def test_create_guest_with_iso_attaches_ahci_cd(tmp_path, tmp_path_factory):
+    iso_dir = tmp_path_factory.mktemp("isos")
+    iso = iso_dir / "install.iso"
+    iso.write_bytes(b"x")
+
+    actions.create_guest(
+        tmp_path, "newvm", cpu="2", memory="1G",
+        disks=[{"size": "10G", "directory": None}], switch=None, graphics=False,
+        iso_path=str(iso),
+    )
+
+    conf = (tmp_path / "newvm" / "newvm.conf").read_text()
+    assert 'disk1_type="ahci-cd"' in conf
+    assert 'disk1_dev="custom"' in conf
+    assert f'disk1_name="{iso}"' in conf
+
+
+def test_create_guest_rejects_missing_iso(tmp_path):
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G",
+            disks=[{"size": "10G", "directory": None}], switch=None, graphics=False,
+            iso_path="/no/such.iso",
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
+def test_create_guest_rejects_bad_disk_size(tmp_path):
+    with pytest.raises(actions.VmActionError, match="disk size"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G", disks=[{"size": "lots", "directory": None}],
+            switch=None, graphics=False,
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
+def test_create_guest_rejects_bad_disk_directory(tmp_path):
+    with pytest.raises(actions.VmActionError, match="not a directory"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G",
+            disks=[{"size": "10G", "directory": "/no/such/dir"}],
+            switch=None, graphics=False,
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
+def test_create_guest_rejects_existing_name(tmp_path):
+    (tmp_path / "newvm").mkdir()
+
+    with pytest.raises(actions.VmActionError, match="already exists"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G", disks=[{"size": "10G", "directory": None}],
+            switch=None, graphics=False,
+        )
+
+
+def test_create_guest_rejects_unknown_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        netconf, "switch_interface", lambda name: (_ for _ in ()).throw(netconf.NetworkError("nope"))
+    )
+
+    with pytest.raises(actions.VmActionError, match="nope"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G", disks=[{"size": "10G", "directory": None}],
+            switch="missing", graphics=False,
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
+def test_update_guest_writes_cpu_and_memory(guest):
+    datastore_path, guest_dir = guest
+
+    actions.update_guest(datastore_path, "web1", cpu="4", memory="4G")
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'cpu="4"' in conf
+    assert 'memory="4G"' in conf
+
+
+def test_update_guest_partial_update_leaves_other_field(guest):
+    datastore_path, guest_dir = guest
+
+    actions.update_guest(datastore_path, "web1", cpu="8", memory=None)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'cpu="8"' in conf
+    assert 'memory="1G"' in conf
+
+
+def test_update_guest_rejects_bad_memory(guest):
+    datastore_path, _ = guest
+
+    with pytest.raises(actions.VmActionError, match="memory"):
+        actions.update_guest(datastore_path, "web1", cpu=None, memory="lots")
+
+
+def test_update_guest_missing_guest_raises(tmp_path):
+    with pytest.raises(actions.VmActionError, match="not found"):
+        actions.update_guest(tmp_path, "ghost", cpu="2", memory=None)
+
+
+def test_add_disk_allocates_next_index(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+
+    disk_name = actions.add_disk(datastore_path, "web1", size="5G")
+
+    assert disk_name == "disk1.img"
+    assert (guest_dir / "disk1.img").exists()
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk1_type="virtio-blk"' in conf
+    assert 'disk1_name="disk1.img"' in conf
+
+
+def test_add_disk_in_custom_directory(guest, tmp_path_factory):
+    datastore_path, guest_dir = guest
+    other_dir = tmp_path_factory.mktemp("otherpool")
+
+    disk_path = actions.add_disk(datastore_path, "web1", size="5G", directory=str(other_dir))
+
+    assert disk_path == str(other_dir / "web1-disk0.img")
+    assert (other_dir / "web1-disk0.img").exists()
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_dev="custom"' in conf
+
+
+def test_add_disk_rejects_bad_directory(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="not a directory"):
+        actions.add_disk(datastore_path, "web1", size="5G", directory="/no/such/dir")
+
+
+def test_add_disk_rejects_bad_size(guest):
+    datastore_path, _ = guest
+
+    with pytest.raises(actions.VmActionError, match="size"):
+        actions.add_disk(datastore_path, "web1", size="huge")
+
+
+def test_add_network_appends_next_index(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-dmz")
+
+    name = actions.add_network(datastore_path, "web1", switch="dmz")
+
+    assert name == "network1"
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'network1_type="virtio-net"' in conf
+    assert 'network1_switch="dmz"' in conf
+    assert "network1_mac" not in conf
+
+
+def test_add_network_without_switch(guest):
+    datastore_path, guest_dir = guest
+
+    actions.add_network(datastore_path, "web1", switch=None)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'network1_type="virtio-net"' in conf
+    assert "network1_switch" not in conf
+
+
+def test_add_network_rejects_unknown_switch(guest, monkeypatch):
+    datastore_path, _ = guest
+    monkeypatch.setattr(
+        netconf, "switch_interface", lambda name: (_ for _ in ()).throw(netconf.NetworkError("nope"))
+    )
+
+    with pytest.raises(actions.VmActionError, match="nope"):
+        actions.add_network(datastore_path, "web1", switch="missing")
+
+
+def test_remove_network_requires_highest_index(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'network1_type="virtio-net"\n'
+    )
+
+    with pytest.raises(actions.VmActionError, match="isn't the last interface"):
+        actions.remove_network(datastore_path, "web1", index=0)
+
+
+def test_remove_network(guest):
+    datastore_path, guest_dir = guest
+
+    actions.remove_network(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "network0_type" not in conf
+    assert "network0_switch" not in conf
+    assert "network0_mac" not in conf
+
+
+def test_remove_network_missing_index_raises(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.remove_network(datastore_path, "web1", index=5)
+
+
+def test_attach_iso_appends_ahci_cd_disk(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+
+    disk = actions.attach_iso(datastore_path, "web1", iso_path=str(iso))
+
+    assert disk == "disk0"
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_type="ahci-cd"' in conf
+    assert 'disk0_dev="custom"' in conf
+    assert f'disk0_name="{iso}"' in conf
+
+
+def test_attach_iso_rejects_missing_file(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.attach_iso(datastore_path, "web1", iso_path="/no/such.iso")
+
+
+def test_attach_iso_stacks_on_existing_disks(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+
+    disk = actions.attach_iso(datastore_path, "web1", iso_path=str(iso))
+
+    assert disk == "disk1"
+
+
+def test_detach_disk_removes_bhyad_owned_file(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "disk0.img").write_bytes(b"x" * 10)
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_type" not in conf
+    assert "disk0_name" not in conf
+    assert not (guest_dir / "disk0.img").exists()
+
+
+def test_detach_disk_leaves_custom_dev_file_alone(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + f'disk0_type="ahci-cd"\ndisk0_dev="custom"\ndisk0_name="{iso}"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_name" not in conf
+    assert iso.exists()
+
+
+def test_detach_disk_requires_highest_index(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    (guest_dir / "disk1.img").write_bytes(b"x")
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+        'disk1_type="virtio-blk"\ndisk1_name="disk1.img"\n'
+    )
+
+    with pytest.raises(actions.VmActionError, match="isn't the last disk"):
+        actions.detach_disk(datastore_path, "web1", index=0)
+
+
+def test_detach_disk_missing_index_raises(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.detach_disk(datastore_path, "web1", index=0)
+
+
 def test_stop_guest_falls_back_to_pgrep_when_pidfile_stale(guest, monkeypatch):
     datastore_path, guest_dir = guest
-    (guest_dir / "freedash.pid").write_text("999")
+    (guest_dir / "bhyad.pid").write_text("999")
 
     signals = []
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)

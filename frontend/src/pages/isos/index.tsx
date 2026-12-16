@@ -1,0 +1,366 @@
+import { useRef, useState } from "react";
+import { List } from "@refinedev/antd";
+import {
+  Button,
+  Collapse,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Progress,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import { DeleteOutlined, DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
+import { useIsoDirectories, useIsoFiles, useDownloadJobs, useIsoMutations } from "../../providers/isos";
+import { useDiskDirectories, useDiskDirectoryMutations } from "../../providers/disks";
+import { useSettings, useSettingsMutations } from "../../providers/settings";
+import { useHostInfo } from "../../providers/host";
+import { canOperate } from "../../providers/auth";
+import { formatBytes } from "../../utils/format";
+
+const BUS_COLORS: Record<string, string> = {
+  nvme: "purple",
+  sata: "blue",
+  scsi: "orange",
+  other: "default",
+};
+
+export function IsoLibrary() {
+  const operator = canOperate();
+  const { data: settings } = useSettings();
+  const { addVmDir, removeVmDir } = useSettingsMutations();
+  const [newVmDir, setNewVmDir] = useState("");
+  const { data: host } = useHostInfo();
+  const disks = host?.disks ?? [];
+  const busCounts = disks.reduce<Record<string, number>>((acc, d) => {
+    acc[d.bus] = (acc[d.bus] ?? 0) + 1;
+    return acc;
+  }, {});
+  const { data: directories } = useIsoDirectories();
+  const { data: isoFiles } = useIsoFiles();
+  const hasActiveJob = (jobs?: { status: string }[]) =>
+    jobs?.some((j) => j.status === "pending" || j.status === "downloading") ?? false;
+  const { data: jobs } = useDownloadJobs();
+  const { addDirectory, removeDirectory, upload, startDownload } = useIsoMutations();
+
+  const { data: diskDirectories } = useDiskDirectories();
+  const { addDirectory: addDiskDirectory, removeDirectory: removeDiskDirectory } =
+    useDiskDirectoryMutations();
+  const [newDiskDirectory, setNewDiskDirectory] = useState("");
+
+  const [newDirectory, setNewDirectory] = useState("");
+  const [uploadDirectory, setUploadDirectory] = useState<string>();
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+  const [downloadForm] = Form.useForm<{ url: string; directory: string; filename: string }>();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <List title="Storage">
+      <Typography.Title level={5}>Datastores (vm_dir)</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        Where guests themselves live — a new VM picks one of these (defaulting to the first) to hold
+        its own <code>.conf</code>, default disk, and console/pid files. A guest's name must be
+        unique across all of them. Separate from the disk storage directories below, which are just
+        extra places an individual disk image can be created.
+      </Typography.Paragraph>
+      <Table
+        dataSource={(settings?.vm_dirs ?? []).map((spec) => ({ spec }))}
+        rowKey="spec"
+        pagination={false}
+        size="small"
+      >
+        <Table.Column dataIndex="spec" title="Path" />
+        {operator && (
+          <Table.Column
+            width={80}
+            render={(_, row: { spec: string }) => (
+              <Popconfirm
+                title={`Remove ${row.spec}?`}
+                description="Existing guests already in it keep working — this only affects where new ones can go."
+                onConfirm={() => removeVmDir.mutate(row.spec)}
+              >
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  loading={removeVmDir.isPending && removeVmDir.variables === row.spec}
+                />
+              </Popconfirm>
+            )}
+          />
+        )}
+      </Table>
+      {operator && (
+        <Space style={{ marginTop: 8 }}>
+          <Input
+            placeholder="zfs:zfssd1/vms or /mnt/other/vms"
+            value={newVmDir}
+            onChange={(e) => setNewVmDir(e.target.value)}
+            style={{ width: 320 }}
+          />
+          <Button
+            icon={<PlusOutlined />}
+            loading={addVmDir.isPending}
+            onClick={() => {
+              if (!newVmDir) return;
+              addVmDir.mutate(newVmDir, { onSuccess: () => setNewVmDir("") });
+            }}
+          >
+            Add datastore
+          </Button>
+        </Space>
+      )}
+
+      <Typography.Title level={5} style={{ marginTop: 32 }}>
+        Physical disks
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">
+        {disks.length} disk{disks.length === 1 ? "" : "s"} on this host —{" "}
+        {Object.entries(busCounts)
+          .map(([bus, count]) => `${count} ${bus}`)
+          .join(", ") || "none detected"}
+        .
+      </Typography.Paragraph>
+      <Table dataSource={disks} rowKey="device" pagination={false} size="small">
+        <Table.Column dataIndex="device" title="Device" />
+        <Table.Column dataIndex="model" title="Model" />
+        <Table.Column
+          dataIndex="bus"
+          title="Bus"
+          render={(bus: string) => <Tag color={BUS_COLORS[bus] ?? "default"}>{bus.toUpperCase()}</Tag>}
+        />
+        <Table.Column
+          dataIndex="size_bytes"
+          title="Size"
+          render={(v: number) => formatBytes(v)}
+        />
+        <Table.Column
+          dataIndex="rotational"
+          title="Type"
+          render={(v: boolean | null) => (v === null ? "-" : v ? "HDD" : "SSD")}
+        />
+        <Table.Column
+          dataIndex="used_by"
+          title="Used by"
+          render={(usedBy: string[]) =>
+            usedBy.length ? usedBy.map((name) => <Tag key={name}>{name}</Tag>) : "-"
+          }
+        />
+      </Table>
+
+      <Typography.Title level={5} style={{ marginTop: 32 }}>
+        Disk storage directories
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">
+        Extra places an individual disk image can be created — picked per-disk when creating or
+        adding to a VM, instead of defaulting to that VM's own datastore above.
+      </Typography.Paragraph>
+      <Table
+        dataSource={diskDirectories?.map((path) => ({ path }))}
+        rowKey="path"
+        pagination={false}
+        size="small"
+      >
+        <Table.Column dataIndex="path" title="Path" />
+        {operator && (
+          <Table.Column
+            width={80}
+            render={(_, row: { path: string }) => (
+              <Popconfirm
+                title={`Remove ${row.path}?`}
+                onConfirm={() => removeDiskDirectory.mutate(row.path)}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            )}
+          />
+        )}
+      </Table>
+      {operator && (
+        <Space style={{ marginTop: 8 }}>
+          <Input
+            placeholder="/path/to/disks"
+            value={newDiskDirectory}
+            onChange={(e) => setNewDiskDirectory(e.target.value)}
+            style={{ width: 320 }}
+          />
+          <Button
+            icon={<PlusOutlined />}
+            loading={addDiskDirectory.isPending}
+            onClick={() => {
+              if (!newDiskDirectory) return;
+              addDiskDirectory.mutate(newDiskDirectory, { onSuccess: () => setNewDiskDirectory("") });
+            }}
+          >
+            Add directory
+          </Button>
+        </Space>
+      )}
+
+      <Collapse
+        style={{ marginTop: 32 }}
+        items={[
+          {
+            key: "isos",
+            label: "ISOs",
+            children: (
+              <>
+                <Typography.Title level={5}>ISO directories</Typography.Title>
+                <Table
+                  dataSource={directories?.map((path) => ({ path }))}
+                  rowKey="path"
+                  pagination={false}
+                  size="small"
+                >
+                  <Table.Column dataIndex="path" title="Path" />
+                  {operator && (
+                    <Table.Column
+                      width={80}
+                      render={(_, row: { path: string }) => (
+                        <Popconfirm
+                          title={`Stop looking in ${row.path}?`}
+                          onConfirm={() => removeDirectory.mutate(row.path)}
+                        >
+                          <Button size="small" danger icon={<DeleteOutlined />} />
+                        </Popconfirm>
+                      )}
+                    />
+                  )}
+                </Table>
+                {operator && (
+                  <Space style={{ marginTop: 8 }}>
+                    <Input
+                      placeholder="/path/to/isos"
+                      value={newDirectory}
+                      onChange={(e) => setNewDirectory(e.target.value)}
+                      style={{ width: 320 }}
+                    />
+                    <Button
+                      icon={<PlusOutlined />}
+                      loading={addDirectory.isPending}
+                      onClick={() => {
+                        if (!newDirectory) return;
+                        addDirectory.mutate(newDirectory, { onSuccess: () => setNewDirectory("") });
+                      }}
+                    >
+                      Add directory
+                    </Button>
+                  </Space>
+                )}
+
+                <Typography.Title level={5} style={{ marginTop: 32 }}>
+                  ISO files
+                </Typography.Title>
+                <Table dataSource={isoFiles} rowKey="path" pagination={false} size="small">
+                  <Table.Column dataIndex="name" title="Name" />
+                  <Table.Column dataIndex="directory" title="Directory" />
+                  <Table.Column dataIndex="size" title="Size" render={(size: number) => formatBytes(size)} />
+                </Table>
+                {operator && (
+                  <Space style={{ marginTop: 8 }}>
+                    <Select
+                      placeholder="Directory to upload into"
+                      style={{ width: 280 }}
+                      value={uploadDirectory}
+                      onChange={setUploadDirectory}
+                      options={directories?.map((path) => ({ value: path, label: path }))}
+                    />
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".iso"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file && uploadDirectory) upload.mutate({ directory: uploadDirectory, file });
+                        e.target.value = "";
+                      }}
+                    />
+                    <Button
+                      icon={<UploadOutlined />}
+                      disabled={!uploadDirectory}
+                      loading={upload.isPending}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Upload ISO
+                    </Button>
+                    <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
+                      Download from URL
+                    </Button>
+                  </Space>
+                )}
+
+                {(jobs?.length ?? 0) > 0 && (
+                  <>
+                    <Typography.Title level={5} style={{ marginTop: 32 }}>
+                      Downloads
+                    </Typography.Title>
+                    <Table dataSource={jobs} rowKey="id" pagination={false} size="small">
+                      <Table.Column dataIndex="filename" title="File" />
+                      <Table.Column dataIndex="directory" title="Directory" />
+                      <Table.Column dataIndex="status" title="Status" />
+                      <Table.Column
+                        title="Progress"
+                        render={(
+                          _,
+                          job: { bytes_downloaded: number; total_bytes: number | null; status: string },
+                        ) =>
+                          job.total_bytes ? (
+                            <Progress
+                              percent={Math.round((job.bytes_downloaded / job.total_bytes) * 100)}
+                              status={job.status === "error" ? "exception" : undefined}
+                            />
+                          ) : (
+                            formatBytes(job.bytes_downloaded)
+                          )
+                        }
+                      />
+                      <Table.Column dataIndex="error" title="Error" />
+                    </Table>
+                  </>
+                )}
+              </>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        title="Download an ISO from a URL"
+        open={downloadModalOpen}
+        onCancel={() => setDownloadModalOpen(false)}
+        okText="Start download"
+        okButtonProps={{ loading: startDownload.isPending }}
+        onOk={async () => {
+          const values = await downloadForm.validateFields();
+          startDownload.mutate(values, {
+            onSuccess: () => {
+              setDownloadModalOpen(false);
+              downloadForm.resetFields();
+            },
+          });
+        }}
+      >
+        <Form form={downloadForm} layout="vertical">
+          <Form.Item label="URL" name="url" rules={[{ required: true, type: "url" }]}>
+            <Input placeholder="https://..." />
+          </Form.Item>
+          <Form.Item label="Directory" name="directory" rules={[{ required: true }]}>
+            <Select options={directories?.map((path) => ({ value: path, label: path }))} />
+          </Form.Item>
+          <Form.Item label="Filename" name="filename" rules={[{ required: true, pattern: /^[^/]+$/ }]}>
+            <Input placeholder="ubuntu-24.04.iso" />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Runs as a background job on the server — large ISOs can take a while; progress shows up in
+          the Downloads table{hasActiveJob(jobs) ? " (polling every 3s)" : ""}.
+        </Typography.Text>
+      </Modal>
+    </List>
+  );
+}

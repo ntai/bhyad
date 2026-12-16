@@ -1,0 +1,443 @@
+import { useState } from "react";
+import { Edit, useForm } from "@refinedev/antd";
+import type { HttpError } from "@refinedev/core";
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Progress,
+  Select,
+  Space,
+  Table,
+  Tag,
+  TreeSelect,
+  Typography,
+} from "antd";
+import {
+  CopyOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  PoweroffOutlined,
+  ReloadOutlined,
+  StopOutlined,
+} from "@ant-design/icons";
+import type { components } from "../../types/openapi";
+import { useVmAction } from "../../providers/actions";
+import { canOperate } from "../../providers/auth";
+import { useDiskCopyJobs, useDiskCopyMutation, useDiskDirectories } from "../../providers/disks";
+import { useIsoFiles } from "../../providers/isos";
+import { useSettings } from "../../providers/settings";
+import { useSwitches } from "../../providers/switches";
+import { formatBytes } from "../../utils/format";
+
+type VmDetail = components["schemas"]["VmDetail"];
+type VmUpdate = components["schemas"]["VmUpdate"];
+
+export function VmEditPage() {
+  const { formProps, saveButtonProps, query } = useForm<VmDetail, HttpError, VmUpdate>({
+    resource: "vms",
+  });
+  const vm = query?.data?.data;
+  const running = vm?.status === "running";
+
+  const { start, stop, poweroff, restart, addDisk, attachCdrom, detachDisk, addNetwork, removeNetwork } =
+    useVmAction();
+  const operator = canOperate();
+  const { data: diskDirectories } = useDiskDirectories();
+  const { data: isoFiles } = useIsoFiles();
+  const { data: settings } = useSettings();
+  const { data: copyJobs } = useDiskCopyJobs();
+  const copyDisk = useDiskCopyMutation();
+  const { data: switchList } = useSwitches();
+
+  const switchTreeData = (switchList ?? []).map((sw) => ({
+    title: `${sw.name} (${sw.bridge ?? "no bridge yet"})`,
+    value: sw.name,
+    key: sw.name,
+    children: sw.ports.map((port) => ({
+      title: port,
+      value: `${sw.name}/${port}`,
+      key: `${sw.name}/${port}`,
+      selectable: false,
+    })),
+  }));
+
+  const [diskModalOpen, setDiskModalOpen] = useState(false);
+  const [diskForm] = Form.useForm<{ size: string; directory?: string }>();
+  const [isoModalOpen, setIsoModalOpen] = useState(false);
+  const [isoForm] = Form.useForm<{ iso_path: string }>();
+  const [networkModalOpen, setNetworkModalOpen] = useState(false);
+  const [networkForm] = Form.useForm<{ switch?: string }>();
+  const [copyModalDiskIndex, setCopyModalDiskIndex] = useState<number>();
+  const [copyForm] = Form.useForm<{ destination_directory: string; filename?: string }>();
+
+  const disks = vm?.disks ?? [];
+  const lastDiskIndex = disks.length - 1;
+  const networks = vm?.networks ?? [];
+  const lastNetworkIndex = networks.length - 1;
+  const copyDestinationOptions = Array.from(
+    new Set([...(settings?.vm_dirs ?? []), ...(diskDirectories ?? [])]),
+  ).map((path) => ({ value: path, label: path }));
+  const guestCopyJobs = (copyJobs ?? []).filter((job) => job.guest_name === vm?.name);
+
+  return (
+    <Edit saveButtonProps={saveButtonProps}>
+      {vm && (
+        <Space align="center" style={{ marginBottom: 16 }}>
+          <Tag color={running ? "green" : "default"}>{vm.status}</Tag>
+          {operator && !running && (
+            <Popconfirm title={`Start ${vm.name}?`} onConfirm={() => start.mutate(vm.name)}>
+              <Button size="small" icon={<PlayCircleOutlined />} loading={start.isPending}>
+                Start
+              </Button>
+            </Popconfirm>
+          )}
+          {operator && running && (
+            <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
+              <Button size="small" danger icon={<StopOutlined />} loading={stop.isPending}>
+                Stop
+              </Button>
+            </Popconfirm>
+          )}
+          {operator && running && (
+            <Popconfirm
+              title={`Restart ${vm.name}?`}
+              description="Graceful ACPI shutdown, then starts back up."
+              onConfirm={() => restart.mutate(vm.name)}
+            >
+              <Button size="small" icon={<ReloadOutlined />} loading={restart.isPending}>
+                Restart
+              </Button>
+            </Popconfirm>
+          )}
+          {operator && running && (
+            <Popconfirm
+              title={`Hard power off ${vm.name}?`}
+              description="Bypasses the guest entirely — use only if Stop doesn't work."
+              onConfirm={() => poweroff.mutate(vm.name)}
+            >
+              <Button size="small" danger icon={<PoweroffOutlined />} loading={poweroff.isPending}>
+                Power off
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>
+      )}
+      {running && (
+        <Alert
+          style={{ marginBottom: 16 }}
+          type="warning"
+          showIcon
+          message="This VM is running — hardware changes only take effect after it's restarted."
+        />
+      )}
+      <Form {...formProps} layout="vertical">
+        <Form.Item
+          label="CPU"
+          name="cpu"
+          rules={[{ pattern: /^[1-9]\d*$/, message: "whole number of vCPUs" }]}
+        >
+          <Input placeholder="2" />
+        </Form.Item>
+        <Form.Item
+          label="Memory"
+          name="memory"
+          rules={[{ pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 2G or 512M" }]}
+        >
+          <Input placeholder="2G" />
+        </Form.Item>
+        <Form.Item name="autostart" valuePropName="checked">
+          <Checkbox>Start at boot</Checkbox>
+        </Form.Item>
+      </Form>
+
+      <Space align="center" style={{ marginTop: 24, marginBottom: 8 }}>
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          Disks
+        </Typography.Title>
+        {vm && (
+          <>
+            <Button size="small" icon={<PlusOutlined />} onClick={() => setDiskModalOpen(true)}>
+              Add disk
+            </Button>
+            <Button size="small" onClick={() => setIsoModalOpen(true)}>
+              Attach ISO
+            </Button>
+          </>
+        )}
+      </Space>
+      <Table dataSource={disks} rowKey="index" pagination={false} size="small">
+        <Table.Column dataIndex="index" title="#" width={50} />
+        <Table.Column dataIndex="type" title="Type" />
+        <Table.Column dataIndex="dev" title="Dev" />
+        <Table.Column dataIndex="name" title="Path" ellipsis />
+        <Table.Column
+          dataIndex="size_bytes"
+          title="Size"
+          render={(v: number | null) => (v ? formatBytes(v) : "-")}
+        />
+        <Table.Column
+          title="Actions"
+          render={(_, disk: VmDetail["disks"][number]) => (
+            <Space>
+              {disk.type !== "ahci-cd" && (
+                <Button
+                  size="small"
+                  icon={<CopyOutlined />}
+                  disabled={running}
+                  title={running ? "Stop the VM first — a live copy wouldn't be consistent" : undefined}
+                  onClick={() => setCopyModalDiskIndex(disk.index)}
+                >
+                  Copy
+                </Button>
+              )}
+              {disk.index === lastDiskIndex && (
+                <Popconfirm
+                  title={`Detach disk${disk.index}?`}
+                  description={
+                    disk.dev === "custom"
+                      ? "This just detaches it — the underlying file isn't touched."
+                      : "This deletes the underlying disk image file."
+                  }
+                  onConfirm={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
+                >
+                  <Button size="small" danger loading={detachDisk.isPending}>
+                    Detach
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          )}
+        />
+      </Table>
+
+      {guestCopyJobs.length > 0 && (
+        <>
+          <Typography.Title level={5} style={{ marginTop: 16 }}>
+            Disk copies
+          </Typography.Title>
+          <Table dataSource={guestCopyJobs} rowKey="id" pagination={false} size="small">
+            <Table.Column dataIndex="disk_index" title="Disk" render={(i: number) => `disk${i}`} />
+            <Table.Column dataIndex="destination_path" title="Destination" ellipsis />
+            <Table.Column dataIndex="status" title="Status" />
+            <Table.Column
+              title="Progress"
+              render={(_, job: (typeof guestCopyJobs)[number]) =>
+                job.total_bytes ? (
+                  <Progress
+                    percent={Math.round((job.bytes_copied / job.total_bytes) * 100)}
+                    status={job.status === "error" ? "exception" : undefined}
+                  />
+                ) : (
+                  formatBytes(job.bytes_copied)
+                )
+              }
+            />
+            <Table.Column dataIndex="error" title="Error" />
+          </Table>
+        </>
+      )}
+
+      <Space align="center" style={{ marginTop: 24, marginBottom: 8 }}>
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          Networks
+        </Typography.Title>
+        {vm && (
+          <Button size="small" icon={<PlusOutlined />} onClick={() => setNetworkModalOpen(true)}>
+            Add interface
+          </Button>
+        )}
+      </Space>
+      <Table dataSource={networks} rowKey="index" pagination={false} size="small">
+        <Table.Column dataIndex="index" title="#" width={50} />
+        <Table.Column dataIndex="type" title="Type" />
+        <Table.Column dataIndex="switch" title="Switch" render={(v) => v ?? "-"} />
+        <Table.Column dataIndex="mac" title="MAC" render={(v) => v ?? "-"} />
+        <Table.Column
+          title="Actions"
+          render={(_, net: VmDetail["networks"][number]) =>
+            net.index === lastNetworkIndex ? (
+              <Popconfirm
+                title={`Remove network${net.index}?`}
+                onConfirm={() => vm && removeNetwork.mutate({ name: vm.name, index: net.index })}
+              >
+                <Button size="small" danger loading={removeNetwork.isPending}>
+                  Remove
+                </Button>
+              </Popconfirm>
+            ) : null
+          }
+        />
+      </Table>
+
+      <Modal
+        title="Add a virtual disk"
+        open={diskModalOpen}
+        onCancel={() => setDiskModalOpen(false)}
+        okText="Add disk"
+        okButtonProps={{ loading: addDisk.isPending }}
+        onOk={async () => {
+          const { size, directory } = await diskForm.validateFields();
+          if (!vm) return;
+          addDisk.mutate(
+            { name: vm.name, size, directory },
+            {
+              onSuccess: () => {
+                setDiskModalOpen(false);
+                diskForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={diskForm} layout="vertical" initialValues={{ size: "20G" }}>
+          <Form.Item
+            label="Size"
+            name="size"
+            rules={[{ required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" }]}
+          >
+            <Input placeholder="20G" />
+          </Form.Item>
+          <Form.Item label="Location" name="directory">
+            <Select
+              allowClear
+              placeholder="in VM directory"
+              options={diskDirectories?.map((path) => ({ value: path, label: path }))}
+            />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Takes effect on the next start — bhyve reads disk config at boot.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Attach an install ISO"
+        open={isoModalOpen}
+        onCancel={() => setIsoModalOpen(false)}
+        okText="Attach"
+        okButtonProps={{ loading: attachCdrom.isPending }}
+        onOk={async () => {
+          const { iso_path } = await isoForm.validateFields();
+          if (!vm) return;
+          attachCdrom.mutate(
+            { name: vm.name, iso_path },
+            {
+              onSuccess: () => {
+                setIsoModalOpen(false);
+                isoForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={isoForm} layout="vertical">
+          <Form.Item label="ISO" name="iso_path" rules={[{ required: true }]}>
+            <Select
+              placeholder={isoFiles?.length ? "Select an ISO" : "No ISOs found — add a directory in Storage"}
+              options={isoFiles?.map((iso) => ({
+                value: iso.path,
+                label: `${iso.name} (${iso.directory})`,
+              }))}
+            />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Attached as a new disk — takes effect on the next start.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Add a network interface"
+        open={networkModalOpen}
+        onCancel={() => setNetworkModalOpen(false)}
+        okText="Add"
+        okButtonProps={{ loading: addNetwork.isPending }}
+        onOk={async () => {
+          const { switch: sw } = await networkForm.validateFields();
+          if (!vm) return;
+          addNetwork.mutate(
+            { name: vm.name, switch: sw },
+            {
+              onSuccess: () => {
+                setNetworkModalOpen(false);
+                networkForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={networkForm} layout="vertical">
+          <Form.Item
+            label="Switch"
+            name="switch"
+            tooltip="Expand a switch to see which host interface(s) it's bridged to — leave blank for an unattached interface."
+          >
+            <TreeSelect
+              allowClear
+              showSearch
+              treeDefaultExpandAll
+              placeholder={
+                switchTreeData.length ? "Pick a switch" : "No switches found — create one under Switches"
+              }
+              treeData={switchTreeData}
+              filterTreeNode={(input, node) =>
+                (node.value as string).toLowerCase().includes(input.toLowerCase())
+              }
+            />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          A MAC address is generated automatically on first start.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title={`Copy disk${copyModalDiskIndex ?? ""}`}
+        open={copyModalDiskIndex !== undefined}
+        onCancel={() => setCopyModalDiskIndex(undefined)}
+        okText="Start copy"
+        okButtonProps={{ loading: copyDisk.isPending }}
+        onOk={async () => {
+          const { destination_directory, filename } = await copyForm.validateFields();
+          if (!vm || copyModalDiskIndex === undefined) return;
+          copyDisk.mutate(
+            { name: vm.name, index: copyModalDiskIndex, destination_directory, filename },
+            {
+              onSuccess: () => {
+                setCopyModalDiskIndex(undefined);
+                copyForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={copyForm} layout="vertical">
+          <Form.Item
+            label="Destination"
+            name="destination_directory"
+            rules={[{ required: true }]}
+            tooltip="A configured datastore or disk storage directory — manage the list under Storage."
+          >
+            <Select placeholder="Where to copy it" options={copyDestinationOptions} />
+          </Form.Item>
+          <Form.Item
+            label="Filename"
+            name="filename"
+            tooltip="Defaults to the source file's own name."
+          >
+            <Input placeholder="disk0.img" />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Runs as a background job — large disks can take a while; progress shows up in the Disk
+          copies table below the VM's disks.
+        </Typography.Text>
+      </Modal>
+    </Edit>
+  );
+}

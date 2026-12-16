@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -9,13 +11,14 @@ from pathlib import Path
 
 from . import bhyve, netconf
 from .guest import is_valid_name
-from .parser import parse_conf, write_conf_value
+from .parser import parse_conf, remove_conf_value, write_conf_value
 
-_PIDFILE = "freedash.pid"
-_TAPFILE = "freedash.taps"
-_LOGFILE = "freedash.log"
+_PIDFILE = "bhyad.pid"
+_TAPFILE = "bhyad.taps"
+_LOGFILE = "bhyad.log"
 _RUN_LOCK = "run.lock"
 _CONSOLE = "console"
+_SIZE_RE = re.compile(r"^[1-9]\d*[KMGTkmgt]$")
 
 
 class VmActionError(RuntimeError):
@@ -24,6 +27,287 @@ class VmActionError(RuntimeError):
         self.action = action
         self.name = name
         self.detail = detail
+
+
+def _allocate_disk_file(
+    action: str, guest_dir: Path, name: str, index: int, size: str, directory: str | None
+) -> tuple[Path, dict[str, str]]:
+    """Creates a sparse disk{index}.img and returns its .conf entries.
+    directory=None places it inside the guest's own directory (the normal
+    case, disk_dev left as the "file" default); otherwise it's created in
+    that directory instead — e.g. a separate pool/disk from the datastore
+    — with disk_dev="custom" and an absolute path. The filename includes
+    the guest name in the custom case since that directory may hold disks
+    for several guests."""
+    if directory:
+        disk_dir = Path(directory)
+        if not disk_dir.is_dir():
+            raise VmActionError(action, name, f"{directory!r} is not a directory on this host")
+        disk_path = disk_dir / f"{name}-disk{index}.img"
+        conf = {
+            f"disk{index}_type": "virtio-blk",
+            f"disk{index}_dev": "custom",
+            f"disk{index}_name": str(disk_path),
+        }
+    else:
+        disk_name = f"disk{index}.img"
+        disk_path = guest_dir / disk_name
+        conf = {f"disk{index}_type": "virtio-blk", f"disk{index}_name": disk_name}
+
+    result = subprocess.run(
+        ["truncate", "-s", size, str(disk_path)], capture_output=True, text=True, timeout=10
+    )
+    if result.returncode != 0:
+        raise VmActionError(action, name, f"failed to allocate disk: {result.stderr.strip()}")
+    return disk_path, conf
+
+
+def create_guest(
+    datastore_path: Path,
+    name: str,
+    *,
+    cpu: str,
+    memory: str,
+    disks: list[dict[str, str | None]],
+    switch: str | None,
+    graphics: bool,
+    iso_path: str | None = None,
+) -> None:
+    """Create a new UEFI guest: a datastore directory, one or more sparse
+    disk images (each optionally in its own storage directory — see
+    _allocate_disk_file), optionally an installer ISO attached as the next
+    disk (ahci-cd/custom), and a .conf written the same way `vm create`
+    would leave one (minus template support)."""
+    if not is_valid_name(name):
+        raise VmActionError("create", name, "invalid guest name")
+    for disk in disks:
+        size = disk.get("size") or ""
+        if not _SIZE_RE.match(size):
+            raise VmActionError("create", name, "disk size must look like 20G or 512M")
+    if iso_path is not None and not Path(iso_path).is_file():
+        raise VmActionError("create", name, f"{iso_path!r} does not exist")
+
+    guest_dir = datastore_path / name
+    if guest_dir.exists():
+        raise VmActionError("create", name, "already exists")
+
+    if switch:
+        try:
+            netconf.switch_interface(switch)
+        except netconf.NetworkError as exc:
+            raise VmActionError("create", name, str(exc)) from exc
+
+    guest_dir.mkdir(parents=True)
+    try:
+        conf: dict[str, str] = {
+            "loader": "uefi",
+            "cpu": cpu,
+            "memory": memory,
+            "uefi_vars": "yes",
+        }
+
+        index = 0
+        for disk in disks:
+            _disk_path, disk_conf = _allocate_disk_file(
+                "create", guest_dir, name, index, disk["size"], disk.get("directory")
+            )
+            conf.update(disk_conf)
+            index += 1
+        if iso_path is not None:
+            conf[f"disk{index}_type"] = "ahci-cd"
+            conf[f"disk{index}_dev"] = "custom"
+            conf[f"disk{index}_name"] = iso_path
+            index += 1
+
+        if switch:
+            conf["network0_type"] = "virtio-net"
+            conf["network0_switch"] = switch
+        if graphics:
+            conf["graphics"] = "yes"
+            conf["graphics_res"] = "1920x1200"
+            conf["xhci_mouse"] = "yes"
+
+        conf_file = guest_dir / f"{name}.conf"
+        for key, value in conf.items():
+            write_conf_value(conf_file, key, value)
+    except Exception:
+        shutil.rmtree(guest_dir, ignore_errors=True)
+        raise
+
+
+_CPU_RE = re.compile(r"^[1-9]\d*$")
+
+
+def update_guest(datastore_path: Path, name: str, *, cpu: str | None, memory: str | None) -> None:
+    """Rewrite cpu/memory in a guest's .conf. Takes effect on the next
+    start — we only touch the config file, not any already-running bhyve
+    instance (changing a live VM's RAM/vCPU count isn't something bhyve
+    supports short of a full restart anyway)."""
+    if not is_valid_name(name):
+        raise VmActionError("update", name, "invalid guest name")
+
+    conf_file = datastore_path / name / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("update", name, "guest not found")
+
+    if cpu is not None:
+        if not _CPU_RE.match(cpu):
+            raise VmActionError("update", name, "cpu must be a positive integer")
+        write_conf_value(conf_file, "cpu", cpu)
+    if memory is not None:
+        if not _SIZE_RE.match(memory):
+            raise VmActionError("update", name, "memory must look like 2G or 512M")
+        write_conf_value(conf_file, "memory", memory)
+
+
+def add_disk(datastore_path: Path, name: str, *, size: str, directory: str | None = None) -> str:
+    """Allocate a new sparse disk image and append it to the guest's .conf
+    as the next disk{N}, matching how create_guest lays out its disks.
+    Takes effect on the next start, same caveat as update_guest."""
+    if not is_valid_name(name):
+        raise VmActionError("add-disk", name, "invalid guest name")
+    if not _SIZE_RE.match(size):
+        raise VmActionError("add-disk", name, "size must look like 20G or 512M")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("add-disk", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"disk{index}_name" in config:
+        index += 1
+
+    disk_path, disk_conf = _allocate_disk_file("add-disk", guest_dir, name, index, size, directory)
+    try:
+        for key, value in disk_conf.items():
+            write_conf_value(conf_file, key, value)
+    except Exception:
+        disk_path.unlink(missing_ok=True)
+        raise
+    return disk_conf[f"disk{index}_name"]
+
+
+def attach_iso(datastore_path: Path, name: str, *, iso_path: str) -> str:
+    """Attach an existing ISO as the next disk{N}, as an ahci-cd device
+    pointed straight at the file (disk{N}_dev="custom") — bhyve.py's disk
+    loop already handles this generically, it's the API layer that's new.
+    Takes effect on the next start. Whether iso_path is actually inside a
+    configured ISO repo directory is the caller's job (actions.py has no
+    DB access by design); this only checks the file exists."""
+    if not is_valid_name(name):
+        raise VmActionError("attach-iso", name, "invalid guest name")
+    if not Path(iso_path).is_file():
+        raise VmActionError("attach-iso", name, f"{iso_path!r} does not exist")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("attach-iso", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"disk{index}_name" in config:
+        index += 1
+
+    write_conf_value(conf_file, f"disk{index}_type", "ahci-cd")
+    write_conf_value(conf_file, f"disk{index}_dev", "custom")
+    write_conf_value(conf_file, f"disk{index}_name", iso_path)
+    return f"disk{index}"
+
+
+def detach_disk(datastore_path: Path, name: str, *, index: int) -> None:
+    """Remove disk{index} from a guest's .conf. Only the highest-numbered
+    disk can be detached — bhyve.py's disk loop assumes disk0, disk1, ...
+    are contiguous, so removing one from the middle would need the rest
+    renumbered; simplest to just require detaching in reverse order.
+
+    A bhyad-allocated sparse file (add_disk's disk_dev="file"/unset) is
+    deleted too. An attached ISO or any other disk_dev="custom" path is
+    left alone — it doesn't belong to this guest (an ISO repo file, or a
+    raw passthrough device like immich's), only the .conf entry is ours."""
+    if not is_valid_name(name):
+        raise VmActionError("detach-disk", name, "invalid guest name")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("detach-disk", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    if f"disk{index}_name" not in config:
+        raise VmActionError("detach-disk", name, f"disk{index} does not exist")
+    if f"disk{index + 1}_name" in config:
+        raise VmActionError(
+            "detach-disk", name, f"disk{index} isn't the last disk — detach disk{index + 1}+ first"
+        )
+
+    disk_dev = config.get(f"disk{index}_dev", "file")
+    disk_name = config.get(f"disk{index}_name", "")
+
+    for key in (f"disk{index}_type", f"disk{index}_dev", f"disk{index}_name", f"disk{index}_opts"):
+        if key in config:
+            remove_conf_value(conf_file, key)
+
+    if disk_dev != "custom" and disk_name:
+        (guest_dir / disk_name).unlink(missing_ok=True)
+
+
+def add_network(datastore_path: Path, name: str, *, switch: str | None) -> str:
+    """Append a new virtio-net interface as the next networkN. No MAC is
+    written — bhyve.py's build_plan already generates and persists one
+    the first time this guest starts, same as a freshly created guest's
+    network0. Takes effect on the next start."""
+    if not is_valid_name(name):
+        raise VmActionError("add-network", name, "invalid guest name")
+
+    conf_file = datastore_path / name / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("add-network", name, "guest not found")
+
+    if switch:
+        try:
+            netconf.switch_interface(switch)
+        except netconf.NetworkError as exc:
+            raise VmActionError("add-network", name, str(exc)) from exc
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"network{index}_type" in config:
+        index += 1
+
+    write_conf_value(conf_file, f"network{index}_type", "virtio-net")
+    if switch:
+        write_conf_value(conf_file, f"network{index}_switch", switch)
+    return f"network{index}"
+
+
+def remove_network(datastore_path: Path, name: str, *, index: int) -> None:
+    """Remove networkN from a guest's .conf. Only the highest-numbered
+    interface can be removed — same contiguous-index reasoning as
+    detach_disk. Nothing to clean up on disk (no file backs a network
+    interface); a tap device only exists while the guest is running, and
+    that's torn down by the normal stop/next-start cleanup path already."""
+    if not is_valid_name(name):
+        raise VmActionError("remove-network", name, "invalid guest name")
+
+    conf_file = datastore_path / name / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("remove-network", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    if f"network{index}_type" not in config:
+        raise VmActionError("remove-network", name, f"network{index} does not exist")
+    if f"network{index + 1}_type" in config:
+        raise VmActionError(
+            "remove-network", name,
+            f"network{index} isn't the last interface — remove network{index + 1}+ first",
+        )
+
+    for key in (f"network{index}_type", f"network{index}_switch", f"network{index}_mac"):
+        if key in config:
+            remove_conf_value(conf_file, key)
 
 
 def _vmm_exists(name: str) -> bool:
@@ -85,6 +369,10 @@ def _ensure_stopped(name: str, guest_dir: Path) -> None:
         _unlink(guest_dir / filename)
 
 
+_MAX_START_ATTEMPTS = 3
+_START_SETTLE_SECONDS = 0.4
+
+
 def start_guest(datastore_path: Path, name: str) -> None:
     if not is_valid_name(name):
         raise VmActionError("start", name, "invalid guest name")
@@ -96,51 +384,94 @@ def start_guest(datastore_path: Path, name: str) -> None:
 
     config = parse_conf(conf_file)
     _ensure_stopped(name, guest_dir)
+    log_path = guest_dir / _LOGFILE
 
-    try:
-        plan = bhyve.build_plan(name, guest_dir, datastore_path, config)
-    except bhyve.LaunchPlanError as exc:
-        raise VmActionError("start", name, str(exc)) from exc
+    for attempt in range(1, _MAX_START_ATTEMPTS + 1):
+        try:
+            plan = bhyve.build_plan(name, guest_dir, datastore_path, config)
+        except bhyve.LaunchPlanError as exc:
+            raise VmActionError("start", name, str(exc)) from exc
 
-    if plan.uuid_generated:
-        write_conf_value(conf_file, "uuid", plan.uuid)
-    for key, value in plan.mac_updates.items():
-        write_conf_value(conf_file, key, value)
+        if plan.uuid_generated:
+            write_conf_value(conf_file, "uuid", plan.uuid)
+            config["uuid"] = plan.uuid
+        for key, value in plan.mac_updates.items():
+            write_conf_value(conf_file, key, value)
+            config[key] = value
 
-    taps: list[str] = []
-    network_devices: list[str] = []
-    try:
-        for spec in plan.networks:
-            tap = netconf.create_tap(name, spec.index, spec.switch)
-            taps.append(tap)
-            network_devices.append(f"-s {spec.slot}:0,{spec.emulation},{tap},mac={spec.mac}")
-    except netconf.NetworkError as exc:
+        taps: list[str] = []
+        network_devices: list[str] = []
+        try:
+            for spec in plan.networks:
+                tap = netconf.create_tap(name, spec.index, spec.switch)
+                taps.append(tap)
+                network_devices.append(f"-s {spec.slot}:0,{spec.emulation},{tap},mac={spec.mac}")
+        except netconf.NetworkError as exc:
+            for tap in taps:
+                netconf.destroy_tap(tap)
+            raise VmActionError("start", name, str(exc)) from exc
+
+        devices = [*plan.devices, *network_devices]
+        if plan.fbuf_device:
+            devices.append(plan.fbuf_device)
+        if plan.mouse_device:
+            devices.append(plan.mouse_device)
+
+        argv = ["bhyve", *plan.opts, *devices, *plan.com_args, name]
+
+        (guest_dir / _TAPFILE).write_text("\n".join(taps) + ("\n" if taps else ""))
+
+        process = _launch_bhyve(argv, log_path)
+        time.sleep(_START_SETTLE_SECONDS)
+
+        if process.poll() is None:
+            (guest_dir / _PIDFILE).write_text(str(process.pid))
+            (guest_dir / _RUN_LOCK).write_text(socket.gethostname())
+            if plan.console_lines:
+                (guest_dir / _CONSOLE).write_text("\n".join(plan.console_lines) + "\n")
+            return
+
+        # bhyve exited within the settle window — most commonly a VNC
+        # port race: find_available_vnc_port()'s own probe and another
+        # guest's real bind can interleave when several guests start
+        # back-to-back (e.g. at boot, via `vm startall`/autostart), so the
+        # port that looked free a moment ago is already taken for real by
+        # the time bhyve tries it. Tear down what this attempt set up and
+        # retry — the next build_plan() call re-probes and will correctly
+        # see that port as occupied now.
         for tap in taps:
             netconf.destroy_tap(tap)
-        raise VmActionError("start", name, str(exc)) from exc
-
-    devices = [*plan.devices, *network_devices]
-    if plan.fbuf_device:
-        devices.append(plan.fbuf_device)
-    if plan.mouse_device:
-        devices.append(plan.mouse_device)
-
-    argv = ["bhyve", *plan.opts, *devices, *plan.com_args, name]
-
-    (guest_dir / _TAPFILE).write_text("\n".join(taps) + ("\n" if taps else ""))
-
-    pid = _launch_bhyve(argv, guest_dir / _LOGFILE)
-
-    (guest_dir / _PIDFILE).write_text(str(pid))
-    (guest_dir / _RUN_LOCK).write_text(socket.gethostname())
-    if plan.console_lines:
-        (guest_dir / _CONSOLE).write_text("\n".join(plan.console_lines) + "\n")
+        subprocess.run(["bhyvectl", "--destroy", f"--vm={name}"], capture_output=True, timeout=10)
+        tail = _tail_log(log_path)
+        if "Address already in use" in tail and attempt < _MAX_START_ATTEMPTS:
+            continue
+        raise VmActionError("start", name, f"bhyve exited immediately: {tail.strip() or 'see bhyad.log'}")
 
 
-def _launch_bhyve(argv: list[str], log_path: Path) -> int:
+def _launch_bhyve(argv: list[str], log_path: Path) -> subprocess.Popen:
     with log_path.open("ab") as log:
-        process = subprocess.Popen(argv, cwd="/", stdout=log, stderr=log, start_new_session=True)
-    return process.pid
+        return subprocess.Popen(argv, cwd="/", stdout=log, stderr=log, start_new_session=True)
+
+
+def _tail_log(log_path: Path, max_bytes: int = 2000) -> str:
+    try:
+        data = log_path.read_bytes()
+    except OSError:
+        return ""
+    return data[-max_bytes:].decode(errors="replace")
+
+
+def _find_live_pid(guest_dir: Path, name: str) -> int | None:
+    """The pidfile's pid if it's still actually this guest's bhyve
+    process, falling back to a pgrep-by-name scan (same as vm-bhyve
+    itself does) when the pidfile is stale — e.g. after a crash that left
+    the old pid reused by something else, or no pidfile at all."""
+    pid = _read_pid(guest_dir)
+    if pid is not None and _process_matches(pid, name):
+        return pid
+    result = subprocess.run(["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5)
+    lines = result.stdout.strip().splitlines()
+    return int(lines[0]) if lines else None
 
 
 def stop_guest(datastore_path: Path, name: str) -> None:
@@ -151,14 +482,7 @@ def stop_guest(datastore_path: Path, name: str) -> None:
     if not _vmm_exists(name):
         raise VmActionError("stop", name, "not running")
 
-    pid = _read_pid(guest_dir)
-    if pid is None or not _process_matches(pid, name):
-        result = subprocess.run(
-            ["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5
-        )
-        lines = result.stdout.strip().splitlines()
-        pid = int(lines[0]) if lines else None
-
+    pid = _find_live_pid(guest_dir, name)
     if pid is None:
         raise VmActionError("stop", name, "unable to locate bhyve process")
 
@@ -170,3 +494,63 @@ def stop_guest(datastore_path: Path, name: str) -> None:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
+
+
+def force_poweroff(datastore_path: Path, name: str) -> None:
+    """Hard power off: `bhyvectl --force-poweroff`, bypassing guest
+    cooperation entirely — for a guest that ignores stop_guest's graceful
+    ACPI power button event (e.g. a live installer environment with no
+    acpid running, which never shuts down no matter how long you wait).
+    Confirmed empirically: this makes the bhyve process itself exit; the
+    vmm device is left stale same as any other stop, cleaned up lazily on
+    the next start via _ensure_stopped.
+
+    If the vmm device is already stale — no live bhyve process actually
+    behind it, e.g. it crashed or exited mid-transition — --force-poweroff
+    itself fails (confirmed empirically: errno 37/EALREADY, since it's
+    built to power off a running VM, not clean up an abandoned one).
+    There's nothing left to power off in that case; just destroy the
+    stale device directly, the same thing _ensure_stopped would do for it
+    on the next start anyway."""
+    if not is_valid_name(name):
+        raise VmActionError("poweroff", name, "invalid guest name")
+    if not _vmm_exists(name):
+        raise VmActionError("poweroff", name, "not running")
+
+    guest_dir = datastore_path / name
+    if _find_live_pid(guest_dir, name) is None:
+        subprocess.run(["bhyvectl", f"--vm={name}", "--destroy"], capture_output=True, timeout=10)
+        return
+
+    result = subprocess.run(
+        ["bhyvectl", f"--vm={name}", "--force-poweroff"], capture_output=True, text=True, timeout=10
+    )
+    if result.returncode != 0:
+        raise VmActionError("poweroff", name, result.stderr.strip() or "bhyvectl --force-poweroff failed")
+
+
+_RESTART_POLL_SECONDS = 1.0
+_RESTART_TIMEOUT_SECONDS = 30.0
+
+
+def restart_guest(datastore_path: Path, name: str) -> None:
+    """Soft restart: the same graceful ACPI power button event stop_guest
+    already sends, then waits for the guest to actually finish powering
+    off before starting it again. Deliberately doesn't escalate to a hard
+    power off if the guest ignores ACPI within the timeout — that's a
+    separate, more destructive action (force_poweroff) the caller chooses
+    explicitly, not something a "restart" should silently reach for."""
+    stop_guest(datastore_path, name)
+
+    deadline = time.monotonic() + _RESTART_TIMEOUT_SECONDS
+    while _vmm_exists(name):
+        if time.monotonic() >= deadline:
+            raise VmActionError(
+                "restart",
+                name,
+                f"guest didn't power off within {_RESTART_TIMEOUT_SECONDS:.0f}s of the ACPI "
+                "event — try a hard power off instead",
+            )
+        time.sleep(_RESTART_POLL_SECONDS)
+
+    start_guest(datastore_path, name)

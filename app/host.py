@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import socket
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _sysctl_int(name: str) -> int | None:
+    result = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=5)
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _boot_time() -> float | None:
+    # kern.boottime prints "{ sec = 1700000000, usec = 0 } Mon ..." — no
+    # plain-integer sysctl variant exists for this one.
+    result = subprocess.run(
+        ["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5
+    )
+    if result.returncode != 0:
+        return None
+    match = re.search(r"sec\s*=\s*(\d+)", result.stdout)
+    return float(match.group(1)) if match else None
+
+
+@dataclass(frozen=True)
+class PhysicalDisk:
+    device: str
+    model: str
+    bus: str  # "nvme", "sata", "scsi", or "other"
+    size_bytes: int
+    rotational: bool | None
+    used_by: list[str]
+
+
+def _disk_bus(device: str, descr: str) -> str:
+    if device.startswith("nda"):
+        return "nvme"
+    if device.startswith("ada"):
+        return "sata"
+    if device.startswith("da"):
+        # A SATA drive behind a SAS/RAID HBA still shows up as "da*", but
+        # the SCSI-ATA translation layer prefixes its descr with "ATA" —
+        # that's the only signal distinguishing it from a real SAS disk.
+        return "sata" if descr.upper().startswith("ATA") else "scsi"
+    return "other"
+
+
+_PHYSICAL_DEVICE_RE = re.compile(r"^(nda|ada|da)\d+")
+
+
+def _geom_label_aliases() -> dict[str, str]:
+    """Maps a GEOM label alias (what `glabel status` calls it — e.g.
+    "diskid/DISK-WD-WXB1HB4UKRLP" or "gpt/efi") to its underlying
+    device/partition ("ada1", "nda0p1", ...). vm-bhyve/bhyve raw disk
+    passthrough is commonly pointed at a diskid alias rather than a bare
+    /dev/daN path specifically because it stays stable across reboots —
+    so resolving usage by physical disk needs this, not just the bare
+    device name."""
+    result = subprocess.run(["glabel", "status"], capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        return {}
+    aliases: dict[str, str] = {}
+    for line in result.stdout.splitlines()[1:]:  # skip the "Name  Status  Components" header
+        parts = line.split()
+        if len(parts) >= 3:
+            aliases[parts[0]] = parts[2]
+    return aliases
+
+
+def _physical_device_usage(datastore_paths: list[Path]) -> dict[str, list[str]]:
+    """Maps a bare device name ("da2") to the guest(s) whose disk{N}_name
+    points straight at that raw device — a physical disk passed through to
+    a guest rather than a file-backed virtual disk. Matches "da2", "da2p1",
+    "da2s1a" (a partition/slice of the same disk) alike, since that's still
+    "this physical disk is in use" from a hardware standpoint."""
+    from .vmbhyve.guest import list_guests  # local import: host.py otherwise has no app-level dependencies
+
+    aliases = _geom_label_aliases()
+    usage: dict[str, list[str]] = {}
+    for guest in list_guests(datastore_paths):
+        for disk in guest.disks:
+            if disk.dev != "custom":
+                continue
+            bare = disk.name.removeprefix("/dev/")
+            resolved = aliases.get(bare, bare)
+            match = _PHYSICAL_DEVICE_RE.match(resolved)
+            if match is None:
+                continue
+            usage.setdefault(match.group(0), []).append(guest.name)
+    return usage
+
+
+def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
+    """Physical disk inventory via `geom disk list`, which already reports
+    media size, model string, and spin rate in one pass — no need for a
+    separate diskinfo/camcontrol call per device. datastore_paths is only
+    used to cross-reference which guest (if any) has this disk passed
+    through as a raw device — pass an empty list to skip that."""
+    result = subprocess.run(["geom", "disk", "list"], capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        return []
+
+    usage = _physical_device_usage(datastore_paths)
+    disks: list[PhysicalDisk] = []
+    current: dict[str, str] = {}
+
+    def flush() -> None:
+        name = current.get("name")
+        mediasize = current.get("mediasize")
+        if not name or not name.startswith(("nda", "ada", "da")):
+            return
+        if not mediasize or int(mediasize) <= 0:
+            return
+        descr = current.get("descr", "")
+        rotationrate = current.get("rotationrate", "")
+        rotational = None if rotationrate in ("", "unknown") else rotationrate != "0"
+        disks.append(
+            PhysicalDisk(
+                device=name,
+                model=descr,
+                bus=_disk_bus(name, descr),
+                size_bytes=int(mediasize),
+                rotational=rotational,
+                used_by=usage.get(name, []),
+            )
+        )
+
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("Geom name:"):
+            flush()
+            current = {"name": line.split(":", 1)[1].strip()}
+        elif line.startswith("Mediasize:"):
+            match = re.match(r"Mediasize:\s*(\d+)", line)
+            if match:
+                current["mediasize"] = match.group(1)
+        elif line.startswith("descr:"):
+            current["descr"] = line.split(":", 1)[1].strip()
+        elif line.startswith("rotationrate:"):
+            current["rotationrate"] = line.split(":", 1)[1].strip()
+    flush()
+
+    return sorted(disks, key=lambda d: d.device)
+
+
+@dataclass(frozen=True)
+class DatastoreUsage:
+    path: str
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+
+
+def _datastore_usage(datastore_path: Path) -> DatastoreUsage:
+    usage = shutil.disk_usage(datastore_path) if datastore_path.exists() else None
+    return DatastoreUsage(
+        path=str(datastore_path),
+        total_bytes=usage.total if usage else 0,
+        used_bytes=usage.used if usage else 0,
+        free_bytes=usage.free if usage else 0,
+    )
+
+
+@dataclass(frozen=True)
+class HostInfo:
+    hostname: str
+    os: str
+    uptime_seconds: int | None
+    load_average: tuple[float, float, float]
+    cpu_count: int | None
+    memory_total_bytes: int | None
+    memory_free_bytes: int | None
+    datastores: list[DatastoreUsage]
+    disks: list[PhysicalDisk]
+
+
+def get_host_info(datastore_paths: list[Path]) -> HostInfo:
+    uname = os.uname()
+    boot_time = _boot_time()
+    uptime = int(time.time() - boot_time) if boot_time is not None else None
+
+    physmem = _sysctl_int("hw.physmem")
+    free_count = _sysctl_int("vm.stats.vm.v_free_count")
+    page_size = _sysctl_int("hw.pagesize")
+    memory_free = (
+        free_count * page_size if free_count is not None and page_size is not None else None
+    )
+
+    return HostInfo(
+        hostname=socket.gethostname(),
+        os=f"{uname.sysname} {uname.release}",
+        uptime_seconds=uptime,
+        load_average=os.getloadavg(),
+        cpu_count=os.cpu_count(),
+        memory_total_bytes=physmem,
+        memory_free_bytes=memory_free,
+        datastores=[_datastore_usage(p) for p in datastore_paths],
+        disks=list_disks(datastore_paths),
+    )

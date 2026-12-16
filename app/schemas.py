@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
-from .vmbhyve.guest import Guest, GuestStatus
+from .vmbhyve.guest import Guest, GuestStatus, is_valid_name
 
 
 class VncOut(BaseModel):
@@ -11,31 +11,56 @@ class VncOut(BaseModel):
     resolution: str | None
 
 
+class DiskOut(BaseModel):
+    index: int
+    type: str
+    dev: str
+    name: str
+    size_bytes: int | None
+
+
 class VmSummary(BaseModel):
     name: str
     status: GuestStatus
     cpu: str | None
     memory: str | None
     loader: str | None
+    vnc: VncOut | None
+    switches: list[str]
+    disks: list[DiskOut]
+    autostart: bool
+    datastore: str
 
     @classmethod
-    def from_guest(cls, guest: Guest) -> VmSummary:
+    def from_guest(cls, guest: Guest, *, autostart: bool = False) -> VmSummary:
         return cls(
             name=guest.name,
             status=guest.status,
             cpu=guest.cpu,
             memory=guest.memory,
             loader=guest.loader,
+            vnc=VncOut(**guest.vnc.__dict__) if guest.vnc else None,
+            switches=guest.switches,
+            disks=[DiskOut(**d.__dict__) for d in guest.disks],
+            autostart=autostart,
+            datastore=str(guest.path.parent),
         )
+
+
+class NetworkInterfaceOut(BaseModel):
+    index: int
+    type: str
+    switch: str | None
+    mac: str | None
 
 
 class VmDetail(VmSummary):
     uuid: str | None
-    vnc: VncOut | None
+    networks: list[NetworkInterfaceOut]
     config: dict[str, str]
 
     @classmethod
-    def from_guest(cls, guest: Guest) -> VmDetail:
+    def from_guest(cls, guest: Guest, *, autostart: bool = False) -> VmDetail:
         return cls(
             name=guest.name,
             status=guest.status,
@@ -44,5 +69,261 @@ class VmDetail(VmSummary):
             loader=guest.loader,
             uuid=guest.uuid,
             vnc=VncOut(**guest.vnc.__dict__) if guest.vnc else None,
+            switches=guest.switches,
+            disks=[DiskOut(**d.__dict__) for d in guest.disks],
+            autostart=autostart,
+            datastore=str(guest.path.parent),
+            networks=[NetworkInterfaceOut(**n.__dict__) for n in guest.networks],
             config=guest.config,
         )
+
+
+class DiskSpec(BaseModel):
+    size: str = "20G"
+    # None = inside the guest's own directory (the datastore); otherwise
+    # one of the registered disk storage directories (GET /api/disks/directories).
+    directory: str | None = None
+
+
+class VmCreate(BaseModel):
+    name: str
+    cpu: str = "2"
+    memory: str = "2G"
+    disks: list[DiskSpec] = Field(default_factory=lambda: [DiskSpec()])
+    switch: str | None = None
+    graphics: bool = True
+    iso_path: str | None = None
+    # None = the first configured datastore (GET /api/settings' vm_dirs[0]).
+    datastore: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        if not is_valid_name(value):
+            raise ValueError("invalid guest name")
+        return value
+
+    @field_validator("disks")
+    @classmethod
+    def _at_least_one_disk(cls, value: list[DiskSpec]) -> list[DiskSpec]:
+        if not value:
+            raise ValueError("at least one disk is required")
+        return value
+
+
+class VmUpdate(BaseModel):
+    cpu: str | None = None
+    memory: str | None = None
+    autostart: bool | None = None
+
+
+class DiskCreate(BaseModel):
+    size: str = "20G"
+    directory: str | None = None
+
+
+class DiskDirectoryRequest(BaseModel):
+    path: str
+
+
+class CdromAttach(BaseModel):
+    iso_path: str
+
+
+class NetworkCreate(BaseModel):
+    switch: str | None = None
+
+
+class IsoDirectoryRequest(BaseModel):
+    path: str
+
+
+class IsoFileOut(BaseModel):
+    name: str
+    directory: str
+    path: str
+    size: int
+
+
+class IsoDownloadRequest(BaseModel):
+    url: str
+    directory: str
+    filename: str
+
+
+class IsoDownloadJobOut(BaseModel):
+    id: str
+    url: str
+    directory: str
+    filename: str
+    status: str
+    bytes_downloaded: int
+    total_bytes: int | None
+    error: str | None
+
+    @classmethod
+    def from_job(cls, job) -> IsoDownloadJobOut:
+        return cls(
+            id=job.id,
+            url=job.url,
+            directory=job.directory,
+            filename=job.filename,
+            status=job.status,
+            bytes_downloaded=job.bytes_downloaded,
+            total_bytes=job.total_bytes,
+            error=job.error,
+        )
+
+
+class DiskCopyRequest(BaseModel):
+    destination_directory: str
+    filename: str | None = None
+
+
+class DiskCopyJobOut(BaseModel):
+    id: str
+    guest_name: str
+    disk_index: int
+    source_path: str
+    destination_path: str
+    status: str
+    bytes_copied: int
+    total_bytes: int | None
+    error: str | None
+
+    @classmethod
+    def from_job(cls, job) -> DiskCopyJobOut:
+        return cls(
+            id=job.id,
+            guest_name=job.guest_name,
+            disk_index=job.disk_index,
+            source_path=job.source_path,
+            destination_path=job.destination_path,
+            status=job.status,
+            bytes_copied=job.bytes_copied,
+            total_bytes=job.total_bytes,
+            error=job.error,
+        )
+
+
+class SwitchOut(BaseModel):
+    name: str
+    type: str
+    bridge: str | None
+    ports: list[str]
+    vlan: int | None
+    addr: str | None
+    mtu: int | None
+    in_use_by: list[str]
+
+    @classmethod
+    def from_switch(cls, switch) -> SwitchOut:
+        return cls(
+            name=switch.name,
+            type=switch.type,
+            bridge=switch.bridge,
+            ports=switch.ports,
+            vlan=switch.vlan,
+            addr=switch.addr,
+            mtu=switch.mtu,
+            in_use_by=switch.in_use_by,
+        )
+
+
+class SwitchCreate(BaseModel):
+    name: str
+    vlan: int | None = None
+    addr: str | None = None
+    mtu: int | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        if not is_valid_name(value):
+            raise ValueError("invalid switch name")
+        return value
+
+
+class SwitchPort(BaseModel):
+    port: str
+
+
+class DiskHardwareOut(BaseModel):
+    device: str
+    model: str
+    bus: str
+    size_bytes: int
+    rotational: bool | None
+    used_by: list[str]
+
+
+class DatastoreUsageOut(BaseModel):
+    path: str
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+
+
+class HostInfoOut(BaseModel):
+    hostname: str
+    os: str
+    uptime_seconds: int | None
+    load_average: tuple[float, float, float]
+    cpu_count: int | None
+    memory_total_bytes: int | None
+    memory_free_bytes: int | None
+    datastores: list[DatastoreUsageOut]
+    disks: list[DiskHardwareOut]
+
+    @classmethod
+    def from_host_info(cls, info) -> HostInfoOut:
+        return cls(
+            hostname=info.hostname,
+            os=info.os,
+            uptime_seconds=info.uptime_seconds,
+            load_average=info.load_average,
+            cpu_count=info.cpu_count,
+            memory_total_bytes=info.memory_total_bytes,
+            memory_free_bytes=info.memory_free_bytes,
+            datastores=[
+                DatastoreUsageOut(
+                    path=d.path,
+                    total_bytes=d.total_bytes,
+                    used_bytes=d.used_bytes,
+                    free_bytes=d.free_bytes,
+                )
+                for d in info.datastores
+            ],
+            disks=[
+                DiskHardwareOut(
+                    device=d.device,
+                    model=d.model,
+                    bus=d.bus,
+                    size_bytes=d.size_bytes,
+                    rotational=d.rotational,
+                    used_by=d.used_by,
+                )
+                for d in info.disks
+            ],
+        )
+
+
+class SettingsOut(BaseModel):
+    vm_dirs: list[str]
+    autostart: list[str]
+
+
+class VmDirRequest(BaseModel):
+    spec: str
+
+
+class RestoreRequest(BaseModel):
+    yaml: str
+
+
+class RestoreResultOut(BaseModel):
+    vm_dirs: list[str]
+    autostart: list[str]
+    iso_directories: list[str]
+    disk_directories: list[str]
+    warnings: list[str]

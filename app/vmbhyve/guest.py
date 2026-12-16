@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -28,6 +29,23 @@ class VncInfo:
 
 
 @dataclass(frozen=True)
+class NetworkInterface:
+    index: int
+    type: str
+    switch: str | None
+    mac: str | None
+
+
+@dataclass(frozen=True)
+class DiskInfo:
+    index: int
+    type: str
+    dev: str
+    name: str
+    size_bytes: int | None
+
+
+@dataclass(frozen=True)
 class Guest:
     name: str
     path: Path
@@ -51,10 +69,74 @@ class Guest:
     def uuid(self) -> str | None:
         return self.config.get("uuid")
 
+    @property
+    def disks(self) -> list[DiskInfo]:
+        """This guest's disks/cdroms (diskN_*) in order. size_bytes is a
+        best-effort stat() of the backing file/device — None if it can't
+        be read (e.g. a passthrough device node that reports no size)."""
+        disks: list[DiskInfo] = []
+        index = 0
+        while f"disk{index}_type" in self.config:
+            dev = self.config.get(f"disk{index}_dev", "file")
+            raw_name = self.config.get(f"disk{index}_name", "")
+            disk_path = Path(raw_name) if dev == "custom" else self.path / raw_name
+            try:
+                size_bytes = disk_path.stat().st_size or None
+            except OSError:
+                size_bytes = None
+            disks.append(
+                DiskInfo(
+                    index=index,
+                    type=self.config[f"disk{index}_type"],
+                    dev=dev,
+                    name=raw_name,
+                    size_bytes=size_bytes,
+                )
+            )
+            index += 1
+        return disks
+
+    @property
+    def networks(self) -> list[NetworkInterface]:
+        """This guest's network interfaces (networkN_*) in order."""
+        interfaces: list[NetworkInterface] = []
+        index = 0
+        while f"network{index}_type" in self.config:
+            interfaces.append(
+                NetworkInterface(
+                    index=index,
+                    type=self.config[f"network{index}_type"],
+                    switch=self.config.get(f"network{index}_switch"),
+                    mac=self.config.get(f"network{index}_mac"),
+                )
+            )
+            index += 1
+        return interfaces
+
+    @property
+    def switches(self) -> list[str]:
+        """Switches this guest's network interfaces are attached to,
+        deduplicated (a guest can have two interfaces on the same
+        switch)."""
+        names: list[str] = []
+        for interface in self.networks:
+            if interface.switch and interface.switch not in names:
+                names.append(interface.switch)
+        return names
+
 
 def _is_running(name: str) -> bool:
-    # bhyve creates this device node for the lifetime of the running guest.
-    return Path(f"/dev/vmm/{name}").exists()
+    # bhyve creates this device node when it starts, but it can outlive
+    # the actual process — e.g. a crash, or a force-poweroff racing a
+    # process that already exited — so its mere existence isn't enough on
+    # its own; confirmed empirically (testvm). A real bhyve process with
+    # this exact command line actually being alive is the definitive check.
+    if not Path(f"/dev/vmm/{name}").exists():
+        return False
+    result = subprocess.run(
+        ["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5
+    )
+    return result.returncode == 0 and bool(result.stdout.strip())
 
 
 def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:
@@ -92,7 +174,9 @@ def load_guest(datastore_path: Path, name: str) -> Guest | None:
     return Guest(name=name, path=guest_dir, config=config, status=status, vnc=vnc)
 
 
-def list_guests(datastore_path: Path) -> list[Guest]:
+def list_guests_in(datastore_path: Path) -> list[Guest]:
+    """Guests directly under one datastore root — the single-datastore
+    primitive list_guests()/find_guest_datastore() below are built on."""
     if not datastore_path.is_dir():
         return []
     guests = []
@@ -103,3 +187,30 @@ def list_guests(datastore_path: Path) -> list[Guest]:
         if guest is not None:
             guests.append(guest)
     return guests
+
+
+def list_guests(datastore_paths: list[Path]) -> list[Guest]:
+    """Guests across every configured datastore, aggregated and sorted by
+    name. Guest names are expected to be unique across all datastores
+    (same assumption vm-bhyve itself makes with multiple datastores) — if
+    two datastores somehow have a same-named guest, the one in the
+    earlier-listed datastore wins and the duplicate is silently dropped."""
+    seen: dict[str, Guest] = {}
+    for datastore_path in datastore_paths:
+        for guest in list_guests_in(datastore_path):
+            seen.setdefault(guest.name, guest)
+    return sorted(seen.values(), key=lambda g: g.name)
+
+
+def find_guest_datastore(datastore_paths: list[Path], name: str) -> Path | None:
+    """Which configured datastore a guest named `name` actually lives in,
+    or None if it isn't in any of them. Every API route that operates on
+    an existing guest by name resolves this first, then hands the single
+    matching datastore_path to guest.py/actions.py — those stay written
+    for exactly one datastore at a time."""
+    if not is_valid_name(name):
+        return None
+    for datastore_path in datastore_paths:
+        if (datastore_path / name / f"{name}.conf").is_file():
+            return datastore_path
+    return None

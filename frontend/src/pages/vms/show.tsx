@@ -1,0 +1,148 @@
+import { EditButton, ListButton, RefreshButton, Show, TextField } from "@refinedev/antd";
+import { useShow } from "@refinedev/core";
+import { Button, Descriptions, Popconfirm, Space, Table, Tag, Typography } from "antd";
+import { PlayCircleOutlined, PoweroffOutlined, ReloadOutlined, StopOutlined } from "@ant-design/icons";
+import type { components } from "../../types/openapi";
+import { vncUri } from "../../utils/vnc";
+import { formatBytes } from "../../utils/format";
+import { useVmAction } from "../../providers/actions";
+import { canOperate } from "../../providers/auth";
+
+type VmDetail = components["schemas"]["VmDetail"];
+
+const { Title } = Typography;
+
+export function VmShow() {
+  const { query } = useShow<VmDetail>({ resource: "vms" });
+  const vm = query.data?.data;
+  const { start, stop, poweroff, restart } = useVmAction();
+  const operator = canOperate();
+
+  const otherConfig = Object.fromEntries(
+    Object.entries(vm?.config ?? {}).filter(([key]) => !/^(disk|network)\d+_/.test(key)),
+  );
+
+  return (
+    <Show
+      isLoading={query.isLoading}
+      headerButtons={({ listButtonProps, refreshButtonProps, editButtonProps }) => (
+        <>
+          {listButtonProps && <ListButton {...listButtonProps} />}
+          {refreshButtonProps && <RefreshButton {...refreshButtonProps} />}
+          {operator && editButtonProps && <EditButton {...editButtonProps} />}
+        </>
+      )}
+    >
+      <Descriptions column={2} bordered size="small">
+        <Descriptions.Item label="Name">
+          <TextField value={vm?.name} />
+        </Descriptions.Item>
+        <Descriptions.Item label="Status">
+          <Space>
+            <Tag color={vm?.status === "running" ? "green" : "default"}>{vm?.status}</Tag>
+            {operator && vm?.status === "stopped" && (
+              <Popconfirm title={`Start ${vm.name}?`} onConfirm={() => start.mutate(vm.name)}>
+                <Button size="small" icon={<PlayCircleOutlined />} loading={start.isPending}>
+                  Start
+                </Button>
+              </Popconfirm>
+            )}
+            {operator && vm?.status === "running" && (
+              <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
+                <Button size="small" danger icon={<StopOutlined />} loading={stop.isPending}>
+                  Stop
+                </Button>
+              </Popconfirm>
+            )}
+            {operator && vm?.status === "running" && (
+              <Popconfirm
+                title={`Restart ${vm.name}?`}
+                description="Graceful ACPI shutdown, then starts back up."
+                onConfirm={() => restart.mutate(vm.name)}
+              >
+                <Button size="small" icon={<ReloadOutlined />} loading={restart.isPending}>
+                  Restart
+                </Button>
+              </Popconfirm>
+            )}
+            {operator && vm?.status === "running" && (
+              <Popconfirm
+                title={`Hard power off ${vm.name}?`}
+                description="Bypasses the guest entirely — use only if Stop doesn't work."
+                onConfirm={() => poweroff.mutate(vm.name)}
+              >
+                <Button size="small" danger icon={<PoweroffOutlined />} loading={poweroff.isPending}>
+                  Power off
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
+        </Descriptions.Item>
+        <Descriptions.Item label="CPU">
+          <TextField value={vm?.cpu ?? "-"} />
+        </Descriptions.Item>
+        <Descriptions.Item label="Memory">
+          <TextField value={vm?.memory ?? "-"} />
+        </Descriptions.Item>
+        <Descriptions.Item label="Loader">
+          <TextField value={vm?.loader ?? "-"} />
+        </Descriptions.Item>
+        <Descriptions.Item label="UUID">
+          <TextField value={vm?.uuid ?? "-"} />
+        </Descriptions.Item>
+        <Descriptions.Item label="Datastore" span={2}>
+          <TextField value={vm?.datastore ?? "-"} />
+        </Descriptions.Item>
+        {vm?.vnc && (
+          <Descriptions.Item label="VNC" span={2}>
+            <a href={vncUri(vm.vnc.port)}>
+              Open VNC ({vncUri(vm.vnc.port)}
+              {vm.vnc.resolution ? `, ${vm.vnc.resolution}` : ""})
+            </a>
+          </Descriptions.Item>
+        )}
+      </Descriptions>
+
+      <Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
+        Disks
+      </Title>
+      <Table dataSource={vm?.disks} rowKey="index" pagination={false} size="small">
+        <Table.Column dataIndex="index" title="#" width={50} />
+        <Table.Column dataIndex="type" title="Type" />
+        <Table.Column dataIndex="dev" title="Dev" />
+        <Table.Column dataIndex="name" title="Path" ellipsis />
+        <Table.Column
+          dataIndex="size_bytes"
+          title="Size"
+          render={(v: number | null) => (v ? formatBytes(v) : "-")}
+        />
+      </Table>
+      {operator && (
+        <Typography.Text type="secondary">
+          Add/remove disks from the Edit page.
+        </Typography.Text>
+      )}
+
+      <Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
+        Networks
+      </Title>
+      <Table dataSource={vm?.networks} rowKey="index" pagination={false} size="small">
+        <Table.Column dataIndex="index" title="#" width={50} />
+        <Table.Column dataIndex="type" title="Type" />
+        <Table.Column dataIndex="switch" title="Switch" render={(v) => v ?? "-"} />
+        <Table.Column dataIndex="mac" title="MAC" render={(v) => v ?? "-"} />
+      </Table>
+
+      <Title level={5} style={{ marginTop: 24 }}>
+        Guest config
+      </Title>
+      <Descriptions column={2} bordered size="small">
+        {Object.entries(otherConfig).map(([key, value]) => (
+          <Descriptions.Item label={key} key={key}>
+            {value}
+          </Descriptions.Item>
+        ))}
+      </Descriptions>
+    </Show>
+  );
+}

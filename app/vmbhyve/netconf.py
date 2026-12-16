@@ -18,16 +18,20 @@ def _run(args: list[str]) -> str:
     return result.stdout.strip()
 
 
-def switch_interface(switch_name: str) -> str:
-    """Resolve a vm-bhyve switch name to its bridge interface name.
+def viid_group(name: str) -> str:
+    """The ifconfig group tag vm-bhyve uses to identify a switch's bridge
+    (or a vlan sub-interface) instead of storing the interface name
+    anywhere: 'viid-<first 5 hex chars of md5(name)>@'. Shared by the
+    lookup below and by switches.py, which applies this same tag when
+    creating a switch's bridge."""
+    return f"viid-{hashlib.md5(name.encode()).hexdigest()[:5]}@"
 
-    vm-bhyve tags each switch's bridge with an ifconfig group
-    'viid-<first 5 hex chars of md5(switch name)>@' instead of storing the
-    bridge name anywhere; this looks it up the same way so we find bridges
-    `vm switch create` already made (we don't create switches ourselves).
-    """
-    viid = f"viid-{hashlib.md5(switch_name.encode()).hexdigest()[:5]}@"
-    bridges = _run(["ifconfig", "-g", viid]).splitlines()
+
+def switch_interface(switch_name: str) -> str:
+    """Resolve a vm-bhyve switch name to its bridge interface name via its
+    viid group tag — this is how `vm switch create` itself finds a switch's
+    bridge too, rather than storing the interface name anywhere."""
+    bridges = _run(["ifconfig", "-g", viid_group(switch_name)]).splitlines()
     if not bridges:
         raise NetworkError(
             f"no bridge found for switch {switch_name!r} "

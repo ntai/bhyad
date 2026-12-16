@@ -1,0 +1,276 @@
+# bhyad
+
+A FastAPI service for managing `bhyve` VMs on FreeBSD. It reads the same
+on-disk datastore layout and `.conf` format that
+[vm-bhyve](https://github.com/churchers/vm-bhyve) uses, but drives `bhyve`
+directly (boot firmware, disks, network taps/bridges, process lifecycle)
+instead of shelling out to the `vm` command. Access is controlled with
+OAuth2 bearer tokens issued by Keycloak.
+
+## Requirements
+
+- FreeBSD, with a `vm-bhyve`-style datastore already set up (`sysrc vm_dir`
+  pointing at a plain directory or a `zfs:pool/dataset` spec) and at least
+  one existing switch (`vm switch create ...`) if your guests use networking.
+- Python >= 3.15 on `PATH` (e.g. `pkg install python315`), plus `poetry`.
+- A reachable Keycloak instance (see [Keycloak setup](#keycloak-setup) below
+  if you need to stand one up).
+
+## Setup
+
+```sh
+make bootstrap   # poetry install, venv at .venv/
+make test        # run the test suite
+make run         # start the API on :8000
+```
+
+`make run` needs a config file in place first (see below) — it will fail
+fast at startup if one isn't found.
+
+## Configuration
+
+Unlike most FreeBSD ports/packages (which keep a flat `.conf`), bhyad reads
+a single YAML file — a mapping holds the database connection, Keycloak
+settings, roles, and CORS origins more legibly than `key=value` lines. By
+default it's `/usr/local/etc/bhyad/bhyad.yaml`; override the path with the
+`BHYAD_CONFIG` environment variable (mainly useful for local dev/tests, so
+you're not writing into that root-owned production path).
+
+```yaml
+database:
+  url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
+
+keycloak:
+  issuer: "https://kc.example.com/realms/bhyad"
+  audience: "bhyad-api"
+  # jwks_url: "https://kc.example.com/custom-jwks"   # optional override
+
+# roles:                # optional — these are the defaults
+#   viewer: vm-viewer
+#   operator: vm-operator
+
+# cors_origins:          # optional — these are the defaults
+#   - http://localhost:5173
+#   - http://127.0.0.1:5173
+```
+
+| Key | Required | Default | Purpose |
+|---|---|---|---|
+| `database.url` | yes | — | Postgres connection string |
+| `keycloak.issuer` | yes | — | Realm issuer URL, e.g. `https://kc.example.com/realms/bhyad` |
+| `keycloak.audience` | yes | — | The Keycloak client ID access tokens must carry in `aud` |
+| `keycloak.jwks_url` | no | `{issuer}/protocol/openid-connect/certs` | Override if your JWKS endpoint isn't the standard Keycloak path |
+| `roles.viewer` | no | `vm-viewer` | Realm/client role allowed to list/inspect VMs |
+| `roles.operator` | no | `vm-operator` | Realm/client role allowed to start/stop VMs (also grants viewer access) |
+| `cors_origins` | no | `[http://localhost:5173, http://127.0.0.1:5173]` | Allowed origins for the separate Vite dev server |
+
+Since bhyad runs as root on FreeBSD (see [Running](#running) below) and
+reads this file directly rather than through a shell-exported env var,
+there's no equivalent of `sudo -E` needed to get secrets into the process
+— keep the file itself root-owned and `chmod 600` instead (it holds the
+database password in plaintext, same sensitivity as the old `.env`).
+
+The VM datastore location (`vm_dir`) and the boot-time autostart list
+(`vm_list`) — the same two settings vm-bhyve itself reads from
+`/etc/rc.conf` — live in the database instead, so bhyad can run as its
+own daemon without editing rc.conf on every change. On a fresh database
+they fall back to `sysrc -n vm_dir`/`/vm` so the app still works pre-migration.
+To move an existing `vm`-managed host onto bhyad:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" https://.../api/settings/import
+```
+
+This pulls the current `vm_dir`/`vm_list` out of `/etc/rc.conf` into the
+database (`POST /api/settings/export` is the inverse — writes the
+database's current values back out via `sysrc`, e.g. to fall back to plain
+`vm` if bhyad is ever removed). `vm_dir` is resolved once at startup and
+cached for the process lifetime, same as the config file above — changing
+it via `PUT /api/settings/vm_dir` needs a restart to take effect.
+
+In Keycloak, the access token's `aud` claim only includes a client's ID if
+that client has an **audience mapper** configured (built-in protocol mapper
+type `oidc-audience-mapper`, "Included Client Audience" = your client ID).
+Without it, every request will 401 with an audience mismatch.
+
+## Running
+
+```sh
+make run
+```
+
+This runs `uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload`,
+reading config from `/usr/local/etc/bhyad/bhyad.yaml` (or wherever
+`BHYAD_CONFIG` points).
+Interactive API docs (with a working OAuth2 "Authorize" button wired to your
+Keycloak's authorization/token endpoints) are at `/docs`.
+
+## Running as a daemon
+
+In production bhyad runs under its own rc.d service. The source of truth
+for every deployment artifact below lives in this repo's `deploy/`
+directory (not installed by `make` — each needs root to put in place):
+
+| Repo file | Installed as |
+|---|---|
+| `deploy/rc.d/bhyad` | `/usr/local/etc/rc.d/bhyad` |
+| `deploy/rc.conf.d/bhyad` | `/etc/rc.conf.d/bhyad` |
+| `deploy/nginx/bhyad.home.cleanwinner.com` | `/usr/local/etc/nginx/site-available/...`, symlinked into `site-enabled/` |
+| `deploy/etc/bhyad.yaml.example` | copy to `/usr/local/etc/bhyad/bhyad.yaml`, fill in real values, `chmod 600` (see [Configuration](#configuration)) |
+
+```sh
+sudo install -o root -g wheel -m 555 deploy/rc.d/bhyad /usr/local/etc/rc.d/bhyad
+sudo install -o root -g wheel -m 644 deploy/rc.conf.d/bhyad /etc/rc.conf.d/bhyad
+sudo service bhyad start   # stop / restart / status work too
+```
+
+`bhyad`'s rc.conf variables (`bhyad_enable`, `bhyad_dir`, ...) live in
+their own `/etc/rc.conf.d/bhyad` file rather than inline in the
+monolithic `/etc/rc.conf` — `rc.subr` sources both automatically, same
+convention this host already uses for its other services.
+
+The rc.d script daemonizes `.venv/bin/uvicorn` via `daemon(8)`
+(auto-restarting it if it crashes) — no env vars to load, since it reads
+`/usr/local/etc/bhyad/bhyad.yaml` directly. On start it runs
+`python -m app.cli autostart` in the background (starts every guest in the
+`vm_list` setting that isn't already running — the bhyad equivalent of
+`vm startall`); on stop it runs `python -m app.cli stopall` (gracefully
+powers off every currently-running guest, equivalent to `vm stopall`).
+
+If any of these ever drift from what's actually installed on the host
+(e.g. a quick live fix that didn't make it back into the repo), re-sync
+by diffing the installed file against its `deploy/` counterpart — don't
+assume the repo copy is current without checking.
+
+If this host's `vm_enable` is still `YES`, vm-bhyve's own rc.d script will
+*also* try to autostart the same guests at boot — redundant once bhyad
+has taken over (each side's own already-running check keeps it from double
+starting anything, but it's worth `sysrc vm_enable=NO` once you're sure
+bhyad is handling it).
+
+`make run` (plain `uvicorn --reload`, no daemonizing) is for local
+development only — it binds the same port, so stop the service first
+(`service bhyad stop`) if you want to run both.
+
+## API
+
+All `/api/vms*` routes require a `Authorization: Bearer <token>` header with
+a token issued by the configured Keycloak realm.
+
+| Method | Path | Required role | Description |
+|---|---|---|---|
+| GET | `/healthz` | none | Liveness check |
+| GET | `/api/vms` | viewer or operator | List all guests in the datastore |
+| GET | `/api/vms/{name}` | viewer or operator | Guest detail (config, VNC endpoint, UUID) |
+| POST | `/api/vms/{name}/start` | operator | Build the `bhyve` command line and launch it |
+| POST | `/api/vms/{name}/stop` | operator | Send ACPI poweroff (`SIGTERM`) to the running guest |
+
+Getting a token to call the API with (resource-owner password grant, handy
+for scripting/testing — a real client would use the Authorization Code
+flow):
+
+```sh
+curl -X POST "$KEYCLOAK_ISSUER/protocol/openid-connect/token" \
+  -d grant_type=password \
+  -d client_id=bhyad-api \
+  -d client_secret=<client secret> \
+  -d username=<user> -d password=<password>
+```
+
+Then:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/vms
+```
+
+## Keycloak setup
+
+Any realm/client that issues JWTs with the right `iss`/`aud`/role claims
+works. A minimal setup via `kcadm.sh`:
+
+```sh
+kcadm.sh create realms -s realm=bhyad -s enabled=true
+
+CID=$(kcadm.sh create clients -r bhyad -s clientId=bhyad-api \
+  -s publicClient=false -s secret=<pick a secret> \
+  -s directAccessGrantsEnabled=true -s enabled=true -i)
+
+kcadm.sh create clients/$CID/protocol-mappers/models -r bhyad \
+  -s name=audience-mapper -s protocol=openid-connect \
+  -s protocolMapper=oidc-audience-mapper \
+  -s 'config."included.client.audience"=bhyad-api' \
+  -s 'config."id.token.claim"=false' -s 'config."access.token.claim"=true'
+
+kcadm.sh create roles -r bhyad -s name=vm-viewer
+kcadm.sh create roles -r bhyad -s name=vm-operator
+
+kcadm.sh create users -r bhyad -s username=alice -s enabled=true \
+  -s email=alice@example.com -s firstName=Alice -s lastName=Viewer -s emailVerified=true
+kcadm.sh set-password -r bhyad --username alice --new-password <password>
+kcadm.sh add-roles -r bhyad --uusername alice --rolename vm-viewer
+```
+
+The frontend needs its **own** public client (`bhyad-frontend`, Authorization
+Code + PKCE, no client secret) — and critically, its **own copy of the
+audience mapper**. A client's protocol mappers only shape tokens issued
+*through that client*; `bhyad-api`'s mapper above only affects tokens from
+direct grants against `bhyad-api` itself (handy for the curl example
+below), not the ones real users get by logging in through the frontend.
+Forgetting this mapper on the frontend client is an easy miss — every
+browser-based login will 401 with "invalid token: Invalid audience" even
+though `bhyad-api`'s own mapper is configured correctly:
+
+```sh
+FID=$(kcadm.sh create clients -r bhyad -s clientId=bhyad-frontend \
+  -s publicClient=true -s standardFlowEnabled=true -s directAccessGrantsEnabled=false \
+  -s 'redirectUris=["https://bhyad.example.com/*","http://localhost:5173/*"]' \
+  -s 'webOrigins=["https://bhyad.example.com","http://localhost:5173"]' \
+  -s enabled=true -i)
+
+kcadm.sh create clients/$FID/protocol-mappers/models -r bhyad \
+  -s name=audience-mapper -s protocol=openid-connect \
+  -s protocolMapper=oidc-audience-mapper \
+  -s 'config."included.client.audience"=bhyad-api' \
+  -s 'config."id.token.claim"=false' -s 'config."access.token.claim"=true'
+```
+
+(Set `email`/`firstName`/`lastName`/`emailVerified` on users you create —
+Keycloak's declarative user-profile feature otherwise forces a
+`VERIFY_PROFILE` required action, which surfaces as a confusing
+`"Account is not fully set up"` error from the token endpoint.)
+
+On FreeBSD without Docker, running Keycloak itself is simplest as a plain
+Java process: download the official tarball from
+[keycloak.org](https://www.keycloak.org/downloads), then:
+
+```sh
+bin/kc.sh start-dev --http-port=8180
+```
+
+For a persistent backend instead of the default in-memory dev store, point
+it at Postgres via `conf/keycloak.conf`:
+
+```
+db=postgres
+db-username=keycloak
+db-password=<password>
+db-url=jdbc:postgresql://localhost:5432/keycloak
+```
+
+## Current limitations
+
+- **UEFI guests only** (`loader="uefi"`/`uefi-devel`/`uefi-csm`/`uefi-custom`
+  in the guest `.conf`). Guests configured for `bhyveload`/`grub` loaders,
+  passthru sound, or zvol/iscsi disks aren't supported — use `vm` itself
+  for those. (Install media *is* supported — `POST /api/vms/{name}/cdrom`
+  attaches an ISO as `ahci-cd`, and `/api/isos/*` manages a simple
+  directory-list repo of where ISOs live.)
+- **Switches**: `/api/switches` can create/destroy standard switches and
+  add/remove ports — "vale"/"netgraph"/"vxlan" switch types and NAT aren't
+  implemented (NAT isn't implemented in upstream vm-bhyve either).
+- **No supervisor/auto-restart for a running guest's own bhyve process.**
+  A guest-initiated reboot (bhyve exiting with status 0) will just stop,
+  rather than relaunching as `vm-bhyve`'s own background loop would.
+  Tap/vmm cleanup after `stop` happens lazily, on the *next* `start` of
+  that guest. (bhyad's own API process restarting on crash — via
+  `daemon -r` in the rc.d script — is unrelated and already handled.)

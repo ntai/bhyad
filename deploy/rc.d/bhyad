@@ -1,0 +1,52 @@
+#!/bin/sh
+#
+# bhyad: FastAPI management service for bhyve VMs — supersedes
+# vm-bhyve's own `vm` command/rc.d script (/usr/local/etc/rc.d/vm) for
+# hosts that have migrated (see POST /api/settings/import). vm_dir and
+# vm_list live in bhyad's own database instead of /etc/rc.conf, and the
+# database connection + Keycloak settings live in
+# /usr/local/etc/bhyad/bhyad.yaml (see app/config.py) — this script's
+# only rc.conf footprint is the standard bhyad_enable toggle below.
+#
+# PROVIDE: bhyad
+# REQUIRE: DAEMON NETWORKING postgresql
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="bhyad"
+desc="bhyad bhyve VM management API"
+rcvar="bhyad_enable"
+
+load_rc_config "$name"
+
+: ${bhyad_enable:="NO"}
+: ${bhyad_dir:="/home/ntai/admin/bhyad"}
+: ${bhyad_host:="127.0.0.1"}
+: ${bhyad_port:="8000"}
+
+pidfile="/var/run/${name}.pid"
+bhyad_log="/var/log/${name}.log"
+bhyad_python="${bhyad_dir}/.venv/bin/python"
+
+command="/usr/sbin/daemon"
+start_precmd="bhyad_prestart"
+stop_postcmd="bhyad_poststop"
+command_args="-f -r -P ${pidfile} -o ${bhyad_log} -t ${name} ${bhyad_dir}/.venv/bin/uvicorn app.main:app --host ${bhyad_host} --port ${bhyad_port}"
+
+bhyad_prestart()
+{
+	cd "${bhyad_dir}" || err 1 "cannot cd to ${bhyad_dir}"
+	# Starting the autostart guests can take a while (each one shells out
+	# to bhyve/ifconfig in turn) — run it in the background so it doesn't
+	# hold up the rest of boot, same as vm-bhyve's own `vm startall`.
+	"${bhyad_python}" -m app.cli autostart >>"${bhyad_log}" 2>&1 &
+}
+
+bhyad_poststop()
+{
+	cd "${bhyad_dir}" || return 0
+	"${bhyad_python}" -m app.cli stopall >>"${bhyad_log}" 2>&1
+}
+
+run_rc_command "$1"
