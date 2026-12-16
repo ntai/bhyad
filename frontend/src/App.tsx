@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Refine, Authenticated } from "@refinedev/core";
 import { DevtoolsPanel, DevtoolsProvider } from "@refinedev/devtools";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
@@ -11,7 +12,7 @@ import {
 import "@refinedev/antd/dist/reset.css";
 
 import { App as AntdApp } from "antd";
-import { BrowserRouter, Route, Routes, Outlet } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, Outlet } from "react-router";
 import routerProvider, {
   NavigateToResource,
   UnsavedChangesNotifier,
@@ -21,15 +22,29 @@ import { VmList, VmShow, VmCreatePage, VmEditPage } from "./pages/vms";
 import { IsoLibrary } from "./pages/isos";
 import { SwitchList } from "./pages/switches";
 import { SettingsPage } from "./pages/settings";
+import { UsersPage } from "./pages/users";
 import { Dashboard } from "./pages/dashboard";
 import { Login } from "./pages/login";
 import { ColorModeContextProvider } from "./contexts/color-mode";
 import { Header } from "./components/header";
 import { dataProvider } from "./providers/data";
-import { authProvider } from "./providers/auth";
+import { authProvider, canOperate } from "./providers/auth";
 import { i18nProvider } from "./providers/i18n";
+import { initKeycloak } from "./providers/keycloak";
 
 function App() {
+  // canOperate() reads keycloak.realmAccess synchronously — on the very
+  // first render that's always before Keycloak's async init() (fetching
+  // the token/roles) resolves, so a plain `const operator = canOperate()`
+  // freezes at "false" forever: nothing else ever causes this top-level
+  // component to re-render. initKeycloak() is memoized (providers/
+  // keycloak.ts), so this just awaits the same promise authProvider.check()
+  // already triggers — once it resolves, re-read the real role.
+  const [operator, setOperator] = useState(canOperate());
+  useEffect(() => {
+    initKeycloak().then(() => setOperator(canOperate()));
+  }, []);
+
   return (
     <BrowserRouter>
       <RefineKbarProvider>
@@ -71,6 +86,11 @@ function App() {
                     list: "/settings",
                     meta: { label: "Settings" },
                   },
+                  {
+                    name: "users",
+                    list: "/users",
+                    meta: { label: "Users", hide: !operator },
+                  },
                 ]}
                 options={{
                   syncWithLocation: true,
@@ -105,6 +125,10 @@ function App() {
                     <Route path="/isos" element={<IsoLibrary />} />
                     <Route path="/switches" element={<SwitchList />} />
                     <Route path="/settings" element={<SettingsPage />} />
+                    <Route
+                      path="/users"
+                      element={operator ? <UsersPage /> : <Navigate to="/" replace />}
+                    />
                     <Route path="*" element={<ErrorComponent />} />
                   </Route>
                   <Route

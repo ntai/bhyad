@@ -141,3 +141,38 @@ def test_find_guest_datastore_searches_in_order(tmp_path_factory):
 def test_find_guest_datastore_rejects_invalid_name(tmp_path_factory):
     ds1 = tmp_path_factory.mktemp("ds1")
     assert guest_module.find_guest_datastore([ds1], "../etc") is None
+
+
+def test_is_running_false_and_reaps_zombie_process(monkeypatch):
+    # pgrep matches a zombie by its old command-line title just like a
+    # live process — reproduces the real bug: a poweroff'd guest's bhyve
+    # process became <defunct> and was never reaped (nothing else in this
+    # process ever calls wait()/poll() on the Popen that launched it), so
+    # _is_running kept reporting the guest as still running indefinitely.
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "pgrep":
+            return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        assert argv[:3] == ["ps", "-o", "state="]
+        return type("R", (), {"returncode": 0, "stdout": "Z\n"})()
+
+    monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
+    reaped = []
+    monkeypatch.setattr(guest_module.os, "waitpid", lambda pid, flags: reaped.append(pid))
+
+    assert guest_module._is_running("web1") is False
+    assert reaped == [1234]
+
+
+def test_is_running_true_when_process_alive_not_zombie(monkeypatch):
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "pgrep":
+            return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        return type("R", (), {"returncode": 0, "stdout": "S\n"})()
+
+    monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
+
+    assert guest_module._is_running("web1") is True

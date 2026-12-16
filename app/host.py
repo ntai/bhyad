@@ -100,17 +100,83 @@ def _physical_device_usage(datastore_paths: list[Path]) -> dict[str, list[str]]:
     return usage
 
 
+_ZPOOL_VDEV_GROUP_RE = re.compile(r"^(mirror|raidz[123]|spare|replacing)-\d+$")
+
+
+def _zpool_member_devices() -> dict[str, str]:
+    """Bare device name -> pool name, for every leaf vdev on the host.
+    Guards passthrough from ever being offered a disk that's actually
+    part of one of the host's own ZFS pools — attaching a live pool
+    member straight to a bhyve guest would corrupt it. `zpool status`'s
+    device column is whatever the pool was created with (a bare device,
+    one of its partitions, or a GEOM label like "diskid/DISK-...", with
+    or without a trailing partition suffix e.g. "diskid/DISK-...p4") —
+    resolved back to a bare device the same way guest disk usage already
+    is in _physical_device_usage."""
+    result = subprocess.run(["zpool", "status"], capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        return {}
+
+    aliases = _geom_label_aliases()
+
+    def resolve(token: str) -> str:
+        stripped = re.sub(r"p\d+$", "", token)
+        return aliases.get(token) or aliases.get(stripped) or token
+
+    members: dict[str, str] = {}
+    pool_name: str | None = None
+    for raw_line in result.stdout.splitlines():
+        pool_match = re.match(r"\s*pool:\s*(\S+)", raw_line)
+        if pool_match:
+            pool_name = pool_match.group(1)
+            continue
+        if pool_name is None:
+            continue
+        line = raw_line.strip()
+        if not line or line.startswith(("NAME", "state:", "status:", "action:", "see:", "scan:", "errors:", "config:")):
+            continue
+        token = line.split()[0]
+        if token == pool_name or _ZPOOL_VDEV_GROUP_RE.match(token):
+            continue
+        match = _PHYSICAL_DEVICE_RE.match(resolve(token))
+        if match:
+            members[match.group(0)] = pool_name
+    return members
+
+
+def resolve_stable_path(device: str) -> str:
+    """Prefers a device's diskid GEOM label alias (e.g. "ada1" ->
+    "/dev/diskid/DISK-...") over the bare /dev/<device> path — stable
+    across reboots, the same convention immich's existing passthrough
+    disk already uses. Falls back to the bare path if no diskid alias
+    exists for this device (e.g. it was never GPT/diskid-labeled)."""
+    aliases = _geom_label_aliases()
+    for alias, target in aliases.items():
+        if alias.startswith("diskid/") and target == device:
+            return f"/dev/{alias}"
+    return f"/dev/{device}"
+
+
 def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
     """Physical disk inventory via `geom disk list`, which already reports
     media size, model string, and spin rate in one pass — no need for a
     separate diskinfo/camcontrol call per device. datastore_paths is only
     used to cross-reference which guest (if any) has this disk passed
-    through as a raw device — pass an empty list to skip that."""
+    through as a raw device — pass an empty list to skip that.
+
+    `used_by` also carries "zpool:<name>" markers for any disk that's a
+    member of one of the host's own ZFS pools (see _zpool_member_devices)
+    — reusing the existing field rather than adding a new one, since the
+    one thing callers actually care about either way is "is this already
+    spoken for". NOT exhaustive: a disk holding some other filesystem
+    manually mounted outside ZFS (not a pool member, not a guest's disk)
+    won't show up as used by anything here."""
     result = subprocess.run(["geom", "disk", "list"], capture_output=True, text=True, timeout=10)
     if result.returncode != 0:
         return []
 
     usage = _physical_device_usage(datastore_paths)
+    zpool_members = _zpool_member_devices()
     disks: list[PhysicalDisk] = []
     current: dict[str, str] = {}
 
@@ -124,6 +190,9 @@ def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
         descr = current.get("descr", "")
         rotationrate = current.get("rotationrate", "")
         rotational = None if rotationrate in ("", "unknown") else rotationrate != "0"
+        used_by = list(usage.get(name, []))
+        if name in zpool_members:
+            used_by.append(f"zpool:{zpool_members[name]}")
         disks.append(
             PhysicalDisk(
                 device=name,
@@ -131,7 +200,7 @@ def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
                 bus=_disk_bus(name, descr),
                 size_bytes=int(mediasize),
                 rotational=rotational,
-                used_by=usage.get(name, []),
+                used_by=used_by,
             )
         )
 

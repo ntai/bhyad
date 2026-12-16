@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -125,6 +126,33 @@ class Guest:
         return names
 
 
+def _reap_if_zombie(pid: int) -> bool:
+    """pgrep matches a zombie by its old command-line title same as a
+    live process — bhyve exiting (a graceful stop, a force-poweroff, or
+    the guest just shutting itself down) leaves one behind, since nothing
+    in this process ever calls wait()/poll() on the Popen that launched
+    it (actions._launch_bhyve returns it and the caller drops the
+    reference). Confirmed empirically: a poweroff'd guest's bhyve process
+    sits as "<defunct>" indefinitely, so pgrep keeps finding it and
+    _is_running kept reporting the guest as still running.
+
+    Reaping by this exact pid is safe regardless of what else in the app
+    is doing — unlike a blanket SIGCHLD handler doing waitpid(-1, ...),
+    which races with subprocess.run()'s own internal reaping of whatever
+    child *it's* waiting on, os.waitpid(pid, ...) for one specific pid
+    only ever affects that exact child's accounting."""
+    result = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+    )
+    if not result.stdout.strip().startswith("Z"):
+        return False
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    return True
+
+
 def _is_running(name: str) -> bool:
     # bhyve creates this device node when it starts, but it can outlive
     # the actual process — e.g. a crash, or a force-poweroff racing a
@@ -136,7 +164,9 @@ def _is_running(name: str) -> bool:
     result = subprocess.run(
         ["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5
     )
-    return result.returncode == 0 and bool(result.stdout.strip())
+    if result.returncode != 0:
+        return False
+    return any(not _reap_if_zombie(int(pid)) for pid in result.stdout.split())
 
 
 def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:

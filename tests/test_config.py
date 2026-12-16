@@ -89,6 +89,43 @@ def test_get_settings_defaults_roles_and_cors(isolated_config):
     assert settings.cors_origins == ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
+def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
+    # keycloak_admin/smtp are optional — absent in a fresh bhyad.yaml, the
+    # rest of the app (and the test suite's own config) must still work.
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    settings = config.get_settings()
+    assert settings.keycloak_admin_username is None
+    assert settings.keycloak_admin_password is None
+    assert settings.smtp is None
+
+
+def test_get_settings_reads_keycloak_admin_and_smtp(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "keycloak_admin:\n"
+        "  username: bhyad-admin\n"
+        "  password: s3cret\n"
+        "smtp:\n"
+        "  host: localhost\n"
+        "  from: bhyad@example.com\n"
+        "  auth_username: smtpuser\n"
+        "  auth_password: smtppass\n"
+        "  starttls: true\n"
+    )
+    settings = config.get_settings()
+    assert settings.keycloak_admin_username == "bhyad-admin"
+    assert settings.keycloak_admin_password == "s3cret"
+    assert settings.smtp.host == "localhost"
+    assert settings.smtp.port == 25
+    assert settings.smtp.from_addr == "bhyad@example.com"
+    assert settings.smtp.auth_username == "smtpuser"
+    assert settings.smtp.auth_password == "smtppass"
+    assert settings.smtp.starttls is True
+
+
 def test_get_settings_reads_full_config(isolated_config):
     isolated_config(
         "keycloak:\n"

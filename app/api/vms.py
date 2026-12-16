@@ -8,8 +8,10 @@ from sqlalchemy.orm import Session
 from ..auth import User, require_operator, require_viewer
 from ..config import Settings, get_settings
 from ..db import get_session, get_session_factory
+from .. import host
 from ..schemas import (
     CdromAttach,
+    DiskAttach,
     DiskCopyJobOut,
     DiskCopyRequest,
     DiskCreate,
@@ -168,6 +170,34 @@ def add_disk(
     return _detail(session, guest)
 
 
+@router.post("/{name}/disks/physical", status_code=201, response_model=VmDetail)
+def attach_physical_disk(
+    name: str,
+    payload: DiskAttach,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> VmDetail:
+    settings = get_settings()
+    datastore_path = _resolve_datastore(settings, name)
+
+    disk = next((d for d in host.list_disks(settings.datastore_paths) if d.device == payload.device), None)
+    if disk is None:
+        raise HTTPException(status_code=404, detail=f"no such disk device: {payload.device!r}")
+    if disk.used_by:
+        raise HTTPException(
+            status_code=409, detail=f"{payload.device} is already in use by {', '.join(disk.used_by)}"
+        )
+
+    device_path = host.resolve_stable_path(payload.device)
+    try:
+        actions.attach_physical_disk(datastore_path, name, device_path=device_path)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    guest = load_guest(datastore_path, name)
+    assert guest is not None
+    return _detail(session, guest)
+
+
 @router.post("/{name}/cdrom", status_code=201, response_model=VmDetail)
 def attach_cdrom(
     name: str,
@@ -266,6 +296,19 @@ def remove_network(
     guest = load_guest(datastore_path, name)
     assert guest is not None
     return _detail(session, guest)
+
+
+@router.delete("/{name}", status_code=204)
+def destroy_vm(
+    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+) -> None:
+    settings = get_settings()
+    datastore_path = _resolve_datastore(settings, name)
+    try:
+        actions.destroy_guest(datastore_path, name)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    settings_storage.set_autostart(session, name, False)
 
 
 @router.post("/{name}/start", status_code=202, response_model=VmDetail)

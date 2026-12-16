@@ -17,3 +17,23 @@ keycloak:
 # cors_origins:          # optional — these are the defaults
 #   - http://localhost:5173
 #   - http://127.0.0.1:5173
+
+# Both sections below are optional — without them the app runs fine, but
+# the in-app Users portal (/api/users, the "Users" page) returns 503.
+# See README.md's "Users portal" section for the one-time Keycloak setup
+# (a dedicated bhyad-admin user in the master realm) these values pair
+# with — a real user authenticated via password grant, not a service
+# account/client secret; this Keycloak install's Admin REST API rejects
+# every service-account token's bearer auth, confirmed empirically.
+
+# keycloak_admin:
+#   username: "bhyad-admin"
+#   password: "<password for the master-realm bhyad-admin user>"
+
+# smtp:
+#   host: "localhost"
+#   port: 25
+#   from: "bhyad@example.com"
+#   # auth_username: "<optional>"
+#   # auth_password: "<optional>"
+#   # starttls: false

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from .vmbhyve.guest import Guest, GuestStatus, is_valid_name
@@ -130,6 +132,10 @@ class CdromAttach(BaseModel):
     iso_path: str
 
 
+class DiskAttach(BaseModel):
+    device: str
+
+
 class NetworkCreate(BaseModel):
     switch: str | None = None
 
@@ -204,6 +210,34 @@ class DiskCopyJobOut(BaseModel):
             total_bytes=job.total_bytes,
             error=job.error,
         )
+
+
+class UserOut(BaseModel):
+    id: str
+    username: str
+    email: str | None
+    enabled: bool
+    role: str | None  # "viewer" | "operator" | None
+
+    @classmethod
+    def from_record(cls, record) -> UserOut:
+        return cls(
+            id=record.id,
+            username=record.username,
+            email=record.email,
+            enabled=record.enabled,
+            role=record.role,
+        )
+
+
+class UserCreate(BaseModel):
+    username: str
+    email: str
+    role: Literal["viewer", "operator"] = "viewer"
+
+
+class UserRoleUpdate(BaseModel):
+    role: Literal["viewer", "operator"]
 
 
 class SwitchOut(BaseModel):

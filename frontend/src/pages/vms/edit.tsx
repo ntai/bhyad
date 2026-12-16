@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Edit, ListButton, RefreshButton, useForm } from "@refinedev/antd";
-import type { HttpError } from "@refinedev/core";
+import { useGo, type HttpError } from "@refinedev/core";
 import {
   Alert,
   Button,
@@ -29,10 +29,12 @@ import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
 import { canOperate } from "../../providers/auth";
 import { useDiskCopyJobs, useDiskCopyMutation, useDiskDirectories } from "../../providers/disks";
+import { useHostInfo } from "../../providers/host";
 import { useIsoFiles } from "../../providers/isos";
 import { useSettings } from "../../providers/settings";
 import { useSwitches } from "../../providers/switches";
 import { formatBytes } from "../../utils/format";
+import { describeDeleteImpact } from "../../utils/deleteVm";
 
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
@@ -44,10 +46,22 @@ export function VmEditPage() {
   const vm = query?.data?.data;
   const running = vm?.status === "running";
 
-  const { start, stop, poweroff, restart, addDisk, attachCdrom, detachDisk, addNetwork, removeNetwork } =
-    useVmAction();
+  const {
+    start,
+    stop,
+    poweroff,
+    restart,
+    addDisk,
+    attachPhysicalDisk,
+    attachCdrom,
+    detachDisk,
+    addNetwork,
+    removeNetwork,
+  } = useVmAction();
   const operator = canOperate();
+  const go = useGo();
   const { data: diskDirectories } = useDiskDirectories();
+  const { data: host } = useHostInfo();
   const { data: isoFiles } = useIsoFiles();
   const { data: settings } = useSettings();
   const { data: copyJobs } = useDiskCopyJobs();
@@ -68,6 +82,8 @@ export function VmEditPage() {
 
   const [diskModalOpen, setDiskModalOpen] = useState(false);
   const [diskForm] = Form.useForm<{ size: string; directory?: string }>();
+  const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
+  const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [isoModalOpen, setIsoModalOpen] = useState(false);
   const [isoForm] = Form.useForm<{ iso_path: string }>();
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
@@ -77,6 +93,7 @@ export function VmEditPage() {
 
   const disks = vm?.disks ?? [];
   const lastDiskIndex = disks.length - 1;
+  const availablePhysicalDisks = (host?.disks ?? []).filter((d) => d.used_by.length === 0);
   const networks = vm?.networks ?? [];
   const lastNetworkIndex = networks.length - 1;
   const copyDestinationOptions = Array.from(
@@ -88,6 +105,11 @@ export function VmEditPage() {
     <Edit
       title="Edit VM"
       saveButtonProps={saveButtonProps}
+      canDelete={operator && !running}
+      deleteButtonProps={{
+        confirmTitle: describeDeleteImpact(disks),
+        onSuccess: () => go({ to: "/vms" }),
+      }}
       headerButtons={({ listButtonProps, refreshButtonProps }) => (
         <>
           {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
@@ -172,6 +194,9 @@ export function VmEditPage() {
           <>
             <Button size="small" icon={<PlusOutlined />} onClick={() => setDiskModalOpen(true)}>
               Add disk
+            </Button>
+            <Button size="small" onClick={() => setPhysicalDiskModalOpen(true)}>
+              Attach physical disk
             </Button>
             <Button size="small" onClick={() => setIsoModalOpen(true)}>
               Attach ISO
@@ -321,6 +346,50 @@ export function VmEditPage() {
         </Form>
         <Typography.Text type="secondary">
           Takes effect on the next start — bhyve reads disk config at boot.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Attach a physical disk"
+        open={physicalDiskModalOpen}
+        onCancel={() => setPhysicalDiskModalOpen(false)}
+        okText="Attach"
+        okButtonProps={{ loading: attachPhysicalDisk.isPending }}
+        onOk={async () => {
+          const { device } = await physicalDiskForm.validateFields();
+          if (!vm) return;
+          attachPhysicalDisk.mutate(
+            { name: vm.name, device },
+            {
+              onSuccess: () => {
+                setPhysicalDiskModalOpen(false);
+                physicalDiskForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={physicalDiskForm} layout="vertical">
+          <Form.Item label="Disk" name="device" rules={[{ required: true }]}>
+            <Select
+              placeholder={
+                availablePhysicalDisks.length
+                  ? "Select a disk"
+                  : "No unused disks found on this host"
+              }
+              options={availablePhysicalDisks.map((d) => ({
+                value: d.device,
+                label: `${d.device} — ${d.model} (${formatBytes(d.size_bytes)})`,
+              }))}
+            />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Raw passthrough — bhyve gets exclusive access to the whole disk, the same way
+          immich&apos;s storage disk is attached. Only disks this host isn&apos;t already using
+          (as a guest disk or a member of one of its own ZFS pools) are listed, but that check
+          can&apos;t see every possible use (e.g. a manually mounted filesystem) — double-check
+          before attaching. Takes effect on the next start.
         </Typography.Text>
       </Modal>
 

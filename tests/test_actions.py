@@ -183,6 +183,44 @@ def test_stop_guest_not_running_raises(guest, monkeypatch):
         actions.stop_guest(datastore_path, "web1")
 
 
+def test_destroy_guest_removes_directory(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+
+    actions.destroy_guest(datastore_path, "web1")
+
+    assert not guest_dir.exists()
+
+
+def test_destroy_guest_rejects_running_guest(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("555")
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+
+    with pytest.raises(actions.VmActionError, match="stop it first"):
+        actions.destroy_guest(datastore_path, "web1")
+
+    assert guest_dir.exists()
+
+
+def test_destroy_guest_leaves_external_passthrough_disk_alone(guest, monkeypatch, tmp_path_factory):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    external_dir = tmp_path_factory.mktemp("external")
+    external_disk = external_dir / "DISK-REAL"
+    external_disk.write_text("not actually a block device, just proving it's untouched")
+    conf_file = guest_dir / "web1.conf"
+    actions.write_conf_value(conf_file, "disk0_type", "virtio-blk")
+    actions.write_conf_value(conf_file, "disk0_dev", "custom")
+    actions.write_conf_value(conf_file, "disk0_name", str(external_disk))
+
+    actions.destroy_guest(datastore_path, "web1")
+
+    assert not guest_dir.exists()
+    assert external_disk.exists()
+
+
 def test_force_poweroff_runs_bhyvectl(guest, monkeypatch):
     datastore_path, _ = guest
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)

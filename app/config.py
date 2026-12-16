@@ -73,6 +73,16 @@ def resolve_datastore_path(spec: str) -> Path | None:
 
 
 @dataclass(frozen=True)
+class SmtpSettings:
+    host: str
+    port: int
+    from_addr: str
+    auth_username: str | None
+    auth_password: str | None
+    starttls: bool
+
+
+@dataclass(frozen=True)
 class Settings:
     datastore_paths: list[Path]
     keycloak_issuer: str
@@ -82,6 +92,24 @@ class Settings:
     role_operator: str
     cors_origins: list[str]
     database_url: str
+    # Both None unless keycloak_admin: is configured — the Users portal
+    # (app/api/users.py) is optional, so a missing section must not break
+    # the rest of the app at startup (contrast with keycloak.issuer above,
+    # which every request needs and so raises immediately if absent).
+    #
+    # Authenticates as a real Keycloak user (password grant against the
+    # master realm's built-in admin-cli client), not a service account —
+    # confirmed empirically that service-account/client_credentials
+    # tokens never pass this Keycloak instance's own Admin REST API
+    # bearer-token check (introspection always reports them inactive,
+    # reproducibly, across multiple clients and both the bhyad and master
+    # realms), while a real user's password-grant token works correctly.
+    # The user lives in master with only the bhyad-realm client's roles
+    # (Keycloak's auto-generated cross-realm-management client), not any
+    # master-admin privilege.
+    keycloak_admin_username: str | None
+    keycloak_admin_password: str | None
+    smtp: SmtpSettings | None
 
 
 def _vm_dirs_from_db(database_url: str) -> list[str] | None:
@@ -146,6 +174,24 @@ def get_settings() -> Settings:
 
     roles = config.get("roles") or {}
 
+    keycloak_admin = config.get("keycloak_admin") or {}
+    keycloak_admin_username = keycloak_admin.get("username")
+    keycloak_admin_password = keycloak_admin.get("password")
+
+    smtp_config = config.get("smtp") or {}
+    smtp = (
+        SmtpSettings(
+            host=smtp_config["host"],
+            port=int(smtp_config.get("port", 25)),
+            from_addr=smtp_config["from"],
+            auth_username=smtp_config.get("auth_username"),
+            auth_password=smtp_config.get("auth_password"),
+            starttls=bool(smtp_config.get("starttls", False)),
+        )
+        if smtp_config.get("host") and smtp_config.get("from")
+        else None
+    )
+
     return Settings(
         datastore_paths=datastore_paths,
         keycloak_issuer=issuer,
@@ -157,4 +203,7 @@ def get_settings() -> Settings:
             config.get("cors_origins") or ["http://localhost:5173", "http://127.0.0.1:5173"]
         ),
         database_url=database_url,
+        keycloak_admin_username=keycloak_admin_username,
+        keycloak_admin_password=keycloak_admin_password,
+        smtp=smtp,
     )

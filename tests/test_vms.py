@@ -375,6 +375,70 @@ def test_add_disk_not_found(datastore):
     assert resp.status_code == 404
 
 
+def _fake_physical_disk(device: str, used_by: list[str] | None = None):
+    from app.host import PhysicalDisk
+
+    return PhysicalDisk(
+        device=device,
+        model="Test Disk",
+        bus="sata",
+        size_bytes=1_000_000_000,
+        rotational=False,
+        used_by=used_by or [],
+    )
+
+
+def test_attach_physical_disk_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/vms/web1/disks/physical",
+        json={"device": "da1"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_attach_physical_disk(datastore, monkeypatch):
+    monkeypatch.setattr(vms_module.host, "list_disks", lambda paths: [_fake_physical_disk("da1")])
+    monkeypatch.setattr(vms_module.host, "resolve_stable_path", lambda device: f"/dev/diskid/FAKE-{device}")
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/physical",
+        json={"device": "da1"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_dev"] == "custom"
+    assert resp.json()["config"]["disk0_name"] == "/dev/diskid/FAKE-da1"
+
+
+def test_attach_physical_disk_rejects_unknown_device(datastore, monkeypatch):
+    monkeypatch.setattr(vms_module.host, "list_disks", lambda paths: [])
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/physical",
+        json={"device": "ghost"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 404
+
+
+def test_attach_physical_disk_rejects_in_use_device(datastore, monkeypatch):
+    monkeypatch.setattr(
+        vms_module.host, "list_disks", lambda paths: [_fake_physical_disk("da1", used_by=["zpool:zroot"])]
+    )
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/physical",
+        json={"device": "da1"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 409
+
+
 def test_attach_cdrom_requires_operator_role(datastore):
     token = make_token(["vm-viewer"])
     resp = client.post(
@@ -564,3 +628,49 @@ def test_start_unknown_vm_404s_before_calling_vm_cli(datastore, monkeypatch):
     resp = client.post("/api/vms/missing/start", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 404
     assert not called
+
+
+def test_delete_vm_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 403
+
+
+def test_delete_vm(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 204
+    assert not (datastore / "web1").exists()
+
+
+def test_delete_vm_not_found(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.delete("/api/vms/missing", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 404
+
+
+def test_delete_vm_rejects_running(datastore, monkeypatch):
+    def boom(datastore_path, name):
+        raise actions.VmActionError("destroy", name, "guest is running — stop it first")
+
+    monkeypatch.setattr(actions, "destroy_guest", boom)
+    token = make_token(["vm-operator"])
+    resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 409
+
+
+def test_delete_vm_removes_autostart_entry(datastore):
+    from app.storage import settings as settings_storage
+    from app.db import get_session_factory
+
+    session_factory = get_session_factory()
+    with session_factory() as session:
+        settings_storage.set_autostart(session, "web1", True)
+        session.commit()
+
+    token = make_token(["vm-operator"])
+    resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 204
+
+    with session_factory() as session:
+        assert "web1" not in settings_storage.get_autostart_names(session)

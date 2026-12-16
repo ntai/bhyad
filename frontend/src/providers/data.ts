@@ -6,17 +6,13 @@ import type { components } from "../types/openapi";
 type VmCreate = components["schemas"]["VmCreate"];
 type VmUpdate = components["schemas"]["VmUpdate"];
 
-const unsupported = (op: string) => () => {
-  throw new Error(`${op} is not supported for this resource`);
-};
-
 /**
- * bhyad's resources (vms, and eventually zfs/disk) are read-mostly with
- * a couple of fire-and-forget actions (start/stop) rather than real CRUD,
- * so only getList/getOne are implemented against the typed API client.
- * Actions live in src/providers/actions.ts and call apiClient directly
- * instead of going through DataProvider.custom(), which would lose the
- * per-path typing openapi-fetch gives us.
+ * "vms" is the one resource routed through a real Refine DataProvider —
+ * every other resource (switches, isos, settings, users) bypasses this
+ * entirely with its own hooks in src/providers/*.ts calling apiClient
+ * directly, since Refine's generic CRUD hooks don't fit them well. VM
+ * lifecycle actions (start/stop/addDisk/...) live in
+ * src/providers/actions.tsx for the same reason — they're not CRUD.
  */
 export const dataProvider: DataProvider = {
   getApiUrl: () => API_URL,
@@ -73,5 +69,16 @@ export const dataProvider: DataProvider = {
     throw new Error(`Unsupported resource: ${resource}`);
   },
 
-  deleteOne: unsupported("deleteOne"),
+  deleteOne: async <TData extends BaseRecord = BaseRecord>({
+    resource,
+    id,
+  }: { resource: string; id: BaseRecord["id"] }) => {
+    if (resource === "vms") {
+      await unwrap(
+        await apiClient.DELETE("/api/vms/{name}", { params: { path: { name: String(id) } } }),
+      );
+      return { data: { id } as unknown as TData };
+    }
+    throw new Error(`Unsupported resource: ${resource}`);
+  },
 };

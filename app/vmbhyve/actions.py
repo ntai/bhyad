@@ -217,6 +217,33 @@ def attach_iso(datastore_path: Path, name: str, *, iso_path: str) -> str:
     return f"disk{index}"
 
 
+def attach_physical_disk(datastore_path: Path, name: str, *, device_path: str) -> str:
+    """Attach an existing block device as the next disk{N} — the same
+    disk_dev="custom" raw-passthrough shape immich's storage disk already
+    uses (disk1_type="virtio-blk", disk1_dev="custom", disk1_name=the
+    device path). device_path is expected to already be the caller's
+    resolved stable path (e.g. /dev/diskid/DISK-...., via
+    host.resolve_stable_path) — this function just writes it, the same
+    division of labor as attach_iso. Takes effect on the next start."""
+    if not is_valid_name(name):
+        raise VmActionError("attach-disk", name, "invalid guest name")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("attach-disk", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"disk{index}_name" in config:
+        index += 1
+
+    write_conf_value(conf_file, f"disk{index}_type", "virtio-blk")
+    write_conf_value(conf_file, f"disk{index}_dev", "custom")
+    write_conf_value(conf_file, f"disk{index}_name", device_path)
+    return f"disk{index}"
+
+
 def detach_disk(datastore_path: Path, name: str, *, index: int) -> None:
     """Remove disk{index} from a guest's .conf. Only the highest-numbered
     disk can be detached — bhyve.py's disk loop assumes disk0, disk1, ...
@@ -252,6 +279,34 @@ def detach_disk(datastore_path: Path, name: str, *, index: int) -> None:
 
     if disk_dev != "custom" and disk_name:
         (guest_dir / disk_name).unlink(missing_ok=True)
+
+
+def destroy_guest(datastore_path: Path, name: str) -> None:
+    """Permanently deletes a guest: its .conf, any bhyad-allocated sparse
+    disk{N}.img files, and the vm-bhyve runtime bookkeeping a stop leaves
+    behind. disk{N}_dev="custom" entries (an attached ISO, a raw
+    passthrough device, or a disk explicitly created in its own
+    directory) are never touched — those always live outside guest_dir,
+    same rule detach_disk already follows.
+
+    Refuses if the guest is actually running rather than force-stopping
+    it first — that's a separate, more destructive action the caller
+    should take explicitly (force_poweroff), not something a delete
+    should silently reach for."""
+    if not is_valid_name(name):
+        raise VmActionError("destroy", name, "invalid guest name")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("destroy", name, "guest not found")
+
+    try:
+        _ensure_stopped(name, guest_dir)
+    except VmActionError as exc:
+        raise VmActionError("destroy", name, "guest is running — stop it first") from exc
+
+    shutil.rmtree(guest_dir)
 
 
 def add_network(datastore_path: Path, name: str, *, switch: str | None) -> str:

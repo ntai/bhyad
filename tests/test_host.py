@@ -82,7 +82,23 @@ class _FakeCompleted:
 def _fake_subprocess_run(argv, **kwargs):
     if argv[0] == "glabel":
         return _FakeCompleted(_GLABEL_OUTPUT)
+    if argv[0] == "zpool":
+        return _FakeCompleted("")
     return _FakeCompleted(_GEOM_OUTPUT)
+
+
+_ZPOOL_OUTPUT = """\
+  pool: zroot
+ state: ONLINE
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	zroot       ONLINE       0     0     0
+	  mirror-0  ONLINE       0     0     0
+	    da0     ONLINE       0     0     0
+
+errors: No known data errors
+"""
 
 
 def test_list_disks_parses_geom_output(monkeypatch):
@@ -144,3 +160,52 @@ def test_list_disks_resolves_diskid_alias_to_physical_disk(tmp_path, monkeypatch
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["web1"]
+
+
+def test_list_disks_excludes_zpool_member_via_used_by(monkeypatch):
+    def fake_run(argv, **kwargs):
+        if argv[0] == "glabel":
+            return _FakeCompleted(_GLABEL_OUTPUT)
+        if argv[0] == "zpool":
+            return _FakeCompleted(_ZPOOL_OUTPUT)
+        return _FakeCompleted(_GEOM_OUTPUT)
+
+    monkeypatch.setattr(host.subprocess, "run", fake_run)
+
+    disks = host.list_disks([])
+
+    sata = next(d for d in disks if d.device == "da0")
+    assert sata.used_by == ["zpool:zroot"]
+    nvme = next(d for d in disks if d.device == "nda0")
+    assert nvme.used_by == []
+
+
+def test_list_disks_resolves_diskid_zpool_member(monkeypatch):
+    # zpool status sometimes shows a pool's device as its diskid GEOM
+    # label (optionally with a trailing partition suffix) rather than
+    # the bare device name — must still resolve back to "da0".
+    zpool_output = _ZPOOL_OUTPUT.replace("da0    ", "diskid/DISK-WD-WXB1HB4UKRLPp4")
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "glabel":
+            return _FakeCompleted(_GLABEL_OUTPUT)
+        if argv[0] == "zpool":
+            return _FakeCompleted(zpool_output)
+        return _FakeCompleted(_GEOM_OUTPUT)
+
+    monkeypatch.setattr(host.subprocess, "run", fake_run)
+
+    disks = host.list_disks([])
+
+    sata = next(d for d in disks if d.device == "da0")
+    assert sata.used_by == ["zpool:zroot"]
+
+
+def test_resolve_stable_path_prefers_diskid_alias(monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
+    assert host.resolve_stable_path("da0") == "/dev/diskid/DISK-WD-WXB1HB4UKRLP"
+
+
+def test_resolve_stable_path_falls_back_to_bare_device(monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
+    assert host.resolve_stable_path("nda0") == "/dev/nda0"

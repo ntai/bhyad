@@ -12,7 +12,7 @@ import {
 import { Link } from "react-router";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
 import { canOperate } from "../../providers/auth";
-import { KEYCLOAK_ACCOUNT_URL, KEYCLOAK_ADMIN_USERS_URL } from "../../providers/constants";
+import { KEYCLOAK_ACCOUNT_URL } from "../../providers/constants";
 
 export function SettingsPage() {
   const operator = canOperate();
@@ -34,21 +34,15 @@ export function SettingsPage() {
           My account (password, email)
         </Button>
         {operator && (
-          <Button
-            icon={<TeamOutlined />}
-            href={KEYCLOAK_ADMIN_USERS_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Manage users (Keycloak admin)
-          </Button>
+          <Link to="/users">
+            <Button icon={<TeamOutlined />}>Manage users</Button>
+          </Link>
         )}
       </Space>
       <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-        bhyad doesn't reimplement user management — both open Keycloak directly. "My account" lets
-        anyone signed in change their own password or email. "Manage users" is the realm admin
-        console for adding/removing other users or changing roles — it needs separate Keycloak
-        admin credentials, not your bhyad login.
+        "My account" opens Keycloak directly, for changing your own password or email. "Manage
+        users" is bhyad's own page for adding/removing other users and setting their viewer/
+        operator role — no separate Keycloak admin login needed.
       </Typography.Paragraph>
 
       <Typography.Paragraph type="secondary" style={{ marginTop: 32 }}>

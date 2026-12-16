@@ -52,6 +52,17 @@ keycloak:
 # cors_origins:          # optional — these are the defaults
 #   - http://localhost:5173
 #   - http://127.0.0.1:5173
+
+# Optional — only needed for the in-app Users portal (see "Users portal"
+# under Keycloak setup below). Without these, the rest of bhyad works
+# fine; the Users page itself returns 503.
+# keycloak_admin:
+#   username: "bhyad-admin"
+#   password: "<password for the master-realm bhyad-admin user>"
+# smtp:
+#   host: "localhost"
+#   port: 25
+#   from: "bhyad@example.com"
 ```
 
 | Key | Required | Default | Purpose |
@@ -63,6 +74,9 @@ keycloak:
 | `roles.viewer` | no | `vm-viewer` | Realm/client role allowed to list/inspect VMs |
 | `roles.operator` | no | `vm-operator` | Realm/client role allowed to start/stop VMs (also grants viewer access) |
 | `cors_origins` | no | `[http://localhost:5173, http://127.0.0.1:5173]` | Allowed origins for the separate Vite dev server |
+| `keycloak_admin.username`/`password` | no | — | Real Keycloak user (master realm, password grant) the Users portal authenticates as to call Keycloak's Admin API |
+| `smtp.host`/`port`/`from` | no | — | Pushed into the realm's SMTP settings at startup, so Keycloak can send password-reset emails the Users portal triggers |
+| `smtp.auth_username`/`auth_password`/`starttls` | no | unset / unset / `false` | Only needed if your mail relay requires auth or STARTTLS |
 
 Since bhyad runs as root on FreeBSD (see [Running](#running) below) and
 reads this file directly rather than through a shell-exported env var,
@@ -238,6 +252,50 @@ kcadm.sh create clients/$FID/protocol-mappers/models -r bhyad \
 Keycloak's declarative user-profile feature otherwise forces a
 `VERIFY_PROFILE` required action, which surfaces as a confusing
 `"Account is not fully set up"` error from the token endpoint.)
+
+### Users portal
+
+bhyad has its own "Users" page (operator-only) for adding/removing users
+and setting their viewer/operator role, so day-to-day user management
+never needs Keycloak's own admin console. It authenticates to Keycloak's
+Admin REST API as a **separate, narrowly-scoped user** — deliberately not
+`bhyad-api` or your own Keycloak admin login, so a leaked password here
+can only manage users in the `bhyad` realm, nothing broader:
+
+```sh
+kcadm.sh create users -r master -s username=bhyad-admin -s enabled=true -s emailVerified=true
+kcadm.sh set-password -r master --username bhyad-admin --new-password '<pick a password>' --temporary=false
+
+kcadm.sh add-roles -r master --uusername bhyad-admin --cclientid bhyad-realm \
+  --rolename manage-users --rolename view-users --rolename query-users \
+  --rolename manage-realm --rolename view-realm
+```
+
+This is **a real user authenticated via password grant, not a service
+account/client secret** — confirmed empirically that this Keycloak
+install's Admin REST API rejects every service-account token's bearer
+auth as inactive (reproducible across multiple clients and both the
+`bhyad` and `master` realms; introspection always reports them inactive
+despite the token itself being well-formed and holding the right roles),
+while a real user's password-grant token is accepted correctly. If your
+own Keycloak doesn't have this issue, a service-account client with the
+same `realm-management` roles (granted directly in the `bhyad` realm,
+rather than via `master`'s `bhyad-realm` cross-realm-management client)
+works too — just swap `_get_token()` in `app/keycloak_admin.py` back to
+`grant_type=client_credentials`.
+
+The user lives in `master` only because that's where Keycloak's
+auto-generated `{realm}-realm` cross-realm-management client
+(`bhyad-realm` here) lives — its roles are still scoped to managing just
+the `bhyad` realm, not master-admin privilege. `manage-users`/
+`view-users`/`query-users` cover user CRUD and role mappings.
+`manage-realm`/`view-realm` are broader — needed only so bhyad can push
+the `smtp:` config section (above) into the realm's own SMTP settings at
+startup, keeping `bhyad.yaml` as the one source of truth instead of
+clicking through the Keycloak console.
+
+Without this client configured, the Users page returns 503 and the rest
+of bhyad is unaffected.
 
 On FreeBSD without Docker, running Keycloak itself is simplest as a plain
 Java process: download the official tarball from

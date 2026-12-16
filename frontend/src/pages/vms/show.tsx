@@ -13,7 +13,10 @@ type VmDetail = components["schemas"]["VmDetail"];
 const { Title } = Typography;
 
 export function VmShow() {
-  const { query } = useShow<VmDetail>({ resource: "vms" });
+  const { query } = useShow<VmDetail>({
+    resource: "vms",
+    queryOptions: { refetchInterval: 5000 },
+  });
   const vm = query.data?.data;
   const { start, stop, poweroff, restart } = useVmAction();
   const operator = canOperate();

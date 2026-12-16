@@ -1,4 +1,4 @@
-import { CreateButton, EditButton, List, ShowButton, useTable } from "@refinedev/antd";
+import { CreateButton, DeleteButton, EditButton, List, ShowButton, useTable } from "@refinedev/antd";
 import { useUpdate } from "@refinedev/core";
 import { Button, Popconfirm, Space, Switch, Table, Tag, Tooltip } from "antd";
 import {
@@ -14,11 +14,15 @@ import { canOperate } from "../../providers/auth";
 import { useSettings } from "../../providers/settings";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
+import { describeDeleteImpact } from "../../utils/deleteVm";
 
 type VmSummary = components["schemas"]["VmSummary"];
 
 export function VmList() {
-  const { tableProps } = useTable<VmSummary>({ resource: "vms" });
+  const { tableProps } = useTable<VmSummary>({
+    resource: "vms",
+    queryOptions: { refetchInterval: 5000 },
+  });
   const { start, stop, poweroff, restart } = useVmAction();
   const { mutate: updateVm, mutation: updateVmMutation } = useUpdate();
   const operator = canOperate();
@@ -157,6 +161,20 @@ export function VmList() {
                     title="Power off (hard)"
                   />
                 </Popconfirm>
+              )}
+              {operator && (
+                <DeleteButton
+                  hideText
+                  size="small"
+                  resource="vms"
+                  recordItemId={vm.name}
+                  disabled={vm.status === "running"}
+                  confirmTitle={
+                    vm.status === "running"
+                      ? "Stop the VM first — can't delete a running VM"
+                      : describeDeleteImpact(vm.disks)
+                  }
+                />
               )}
             </Space>
           )}

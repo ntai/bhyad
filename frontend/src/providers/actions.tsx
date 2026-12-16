@@ -13,7 +13,16 @@ type VmWithVnc = { name: string; vnc?: { port: number } | null };
 export function useVmAction() {
   const invalidate = useInvalidate();
   const { message, notification } = AntdApp.useApp();
-  const onSuccess = () => invalidate({ resource: "vms", invalidates: ["list", "detail"] });
+  // id must be passed explicitly — useInvalidate's "detail" case keys off
+  // it; without it this only ever refreshed the VMs list query (which
+  // doesn't need an id, so start/stop already "worked" there) and never
+  // the single-VM detail query the Edit/Show pages read, so e.g. a newly
+  // attached disk wouldn't show up until navigating away and back. Keyed
+  // off the mutation's own input rather than its response, since not
+  // every endpoint here returns a full VmDetail to read a name back from
+  // (stop_vm returns a plain {"status": ...}).
+  const invalidateVm = (name: string) =>
+    invalidate({ resource: "vms", invalidates: ["list", "detail"], id: name });
   const onError = (err: unknown) => message.error(errorDetail(err));
 
   const offerVnc = (vm: VmWithVnc, verb: string) => {
@@ -42,8 +51,8 @@ export function useVmAction() {
   const start = useMutation({
     mutationFn: async (name: string) =>
       unwrap(await apiClient.POST("/api/vms/{name}/start", { params: { path: { name } } })),
-    onSuccess: (vm) => {
-      onSuccess();
+    onSuccess: (vm, name) => {
+      invalidateVm(name);
       offerVnc(vm, "started");
     },
     onError,
@@ -52,22 +61,22 @@ export function useVmAction() {
   const stop = useMutation({
     mutationFn: async (name: string) =>
       unwrap(await apiClient.POST("/api/vms/{name}/stop", { params: { path: { name } } })),
-    onSuccess,
+    onSuccess: (_data, name) => invalidateVm(name),
     onError,
   });
 
   const poweroff = useMutation({
     mutationFn: async (name: string) =>
       unwrap(await apiClient.POST("/api/vms/{name}/poweroff", { params: { path: { name } } })),
-    onSuccess,
+    onSuccess: (_data, name) => invalidateVm(name),
     onError,
   });
 
   const restart = useMutation({
     mutationFn: async (name: string) =>
       unwrap(await apiClient.POST("/api/vms/{name}/restart", { params: { path: { name } } })),
-    onSuccess: (vm) => {
-      onSuccess();
+    onSuccess: (vm, name) => {
+      invalidateVm(name);
       offerVnc(vm, "restarted");
     },
     onError,
@@ -89,7 +98,25 @@ export function useVmAction() {
           body: { size, directory },
         }),
       ),
-    onSuccess,
+    onSuccess: (_data, { name }) => {
+      invalidateVm(name);
+      message.success("Disk added");
+    },
+    onError,
+  });
+
+  const attachPhysicalDisk = useMutation({
+    mutationFn: async ({ name, device }: { name: string; device: string }) =>
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/disks/physical", {
+          params: { path: { name } },
+          body: { device },
+        }),
+      ),
+    onSuccess: (_data, { name }) => {
+      invalidateVm(name);
+      message.success("Disk attached");
+    },
     onError,
   });
 
@@ -101,7 +128,10 @@ export function useVmAction() {
           body: { iso_path },
         }),
       ),
-    onSuccess,
+    onSuccess: (_data, { name }) => {
+      invalidateVm(name);
+      message.success("ISO attached");
+    },
     onError,
   });
 
@@ -112,7 +142,7 @@ export function useVmAction() {
           params: { path: { name, index } },
         }),
       ),
-    onSuccess,
+    onSuccess: (_data, { name }) => invalidateVm(name),
     onError,
   });
 
@@ -124,7 +154,7 @@ export function useVmAction() {
           body: { switch: sw },
         }),
       ),
-    onSuccess,
+    onSuccess: (_data, { name }) => invalidateVm(name),
     onError,
   });
 
@@ -135,9 +165,20 @@ export function useVmAction() {
           params: { path: { name, index } },
         }),
       ),
-    onSuccess,
+    onSuccess: (_data, { name }) => invalidateVm(name),
     onError,
   });
 
-  return { start, stop, poweroff, restart, addDisk, attachCdrom, detachDisk, addNetwork, removeNetwork };
+  return {
+    start,
+    stop,
+    poweroff,
+    restart,
+    addDisk,
+    attachPhysicalDisk,
+    attachCdrom,
+    detachDisk,
+    addNetwork,
+    removeNetwork,
+  };
 }
