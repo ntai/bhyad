@@ -25,10 +25,14 @@ apiClient.use(authMiddleware);
  * `{ error }` instead — so every call needs this (or equivalent) or a
  * failed request silently looks like a success to callers (react-query's
  * onSuccess fires, mutate()'s promise resolves, etc).
+ *
+ * The thrown error carries `statusCode` (Refine's `HttpError` convention)
+ * so authProvider.onError can tell a 401 (expired session) apart from any
+ * other failure and redirect to login instead of leaving stale data on screen.
  */
-export function unwrap<T>(result: { data?: T; error?: unknown }): T {
+export function unwrap<T>(result: { data?: T; error?: unknown; response: Response }): T {
   if (result.error !== undefined) {
-    throw result.error;
+    throw { ...(result.error as object), statusCode: result.response.status };
   }
   return result.data as T;
 }

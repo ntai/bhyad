@@ -12,6 +12,11 @@ export const authProvider: AuthProvider = {
     return { success: true };
   },
   onError: async (error) => {
+    const statusCode = (error as { statusCode?: number })?.statusCode;
+    if (statusCode === 401 || statusCode === 403) {
+      keycloak.clearToken();
+      return { logout: true, redirectTo: "/login", error };
+    }
     return { error };
   },
   check: async () => {

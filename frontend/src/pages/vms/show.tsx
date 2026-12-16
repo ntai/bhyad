@@ -24,10 +24,11 @@ export function VmShow() {
 
   return (
     <Show
+      title="Show VM"
       isLoading={query.isLoading}
       headerButtons={({ listButtonProps, refreshButtonProps, editButtonProps }) => (
         <>
-          {listButtonProps && <ListButton {...listButtonProps} />}
+          {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
           {refreshButtonProps && <RefreshButton {...refreshButtonProps} />}
           {operator && editButtonProps && <EditButton {...editButtonProps} />}
         </>

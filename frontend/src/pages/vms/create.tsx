@@ -23,7 +23,7 @@ export function VmCreatePage() {
     : "in VM directory";
 
   return (
-    <Create saveButtonProps={saveButtonProps}>
+    <Create title="Create VM" saveButtonProps={saveButtonProps}>
       <Form {...formProps} layout="vertical">
         <Form.Item
           label="Name"

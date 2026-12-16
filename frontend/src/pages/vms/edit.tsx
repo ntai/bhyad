@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Edit, useForm } from "@refinedev/antd";
+import { Edit, ListButton, RefreshButton, useForm } from "@refinedev/antd";
 import type { HttpError } from "@refinedev/core";
 import {
   Alert,
@@ -85,7 +85,16 @@ export function VmEditPage() {
   const guestCopyJobs = (copyJobs ?? []).filter((job) => job.guest_name === vm?.name);
 
   return (
-    <Edit saveButtonProps={saveButtonProps}>
+    <Edit
+      title="Edit VM"
+      saveButtonProps={saveButtonProps}
+      headerButtons={({ listButtonProps, refreshButtonProps }) => (
+        <>
+          {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
+          <RefreshButton {...refreshButtonProps} />
+        </>
+      )}
+    >
       {vm && (
         <Space align="center" style={{ marginBottom: 16 }}>
           <Tag color={running ? "green" : "default"}>{vm.status}</Tag>

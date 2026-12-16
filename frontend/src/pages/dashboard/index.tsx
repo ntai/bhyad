@@ -1,14 +1,9 @@
 import { useList } from "@refinedev/core";
-import { Card, Col, Progress, Row, Statistic, Tag, Typography } from "antd";
-import {
-  ClusterOutlined,
-  DatabaseOutlined,
-  DesktopOutlined,
-  PlayCircleOutlined,
-} from "@ant-design/icons";
+import { Card, Col, Progress, Row, Statistic, Typography } from "antd";
+import { ClusterOutlined, DatabaseOutlined, DesktopOutlined, PlayCircleOutlined } from "@ant-design/icons";
 import { useHostInfo } from "../../providers/host";
 import { useSwitches } from "../../providers/switches";
-import { formatBytes, formatUptime } from "../../utils/format";
+import { formatBytes, formatUptime, parseMemoryBytes } from "../../utils/format";
 import type { components } from "../../types/openapi";
 
 type VmSummary = components["schemas"]["VmSummary"];
@@ -31,13 +26,22 @@ export function Dashboard() {
   const { data: switches } = useSwitches();
 
   const vms = vmsResult.data;
-  const running = vms.filter((vm: VmSummary) => vm.status === "running").length;
-  const stopped = vms.length - running;
+  const runningVms = vms.filter((vm: VmSummary) => vm.status === "running");
+  const running = runningVms.length;
 
-  const memoryPercent =
-    host?.memory_total_bytes && host?.memory_free_bytes !== null
-      ? usagePercent(host!.memory_total_bytes - (host?.memory_free_bytes ?? 0), host!.memory_total_bytes)
-      : 0;
+  // FreeBSD happily hands unused RAM to the buffer/disk cache, so
+  // "used/total" from the kernel's free-page count looks almost full even
+  // when idle — not a useful signal. What's actually interesting for
+  // capacity planning is how much RAM isn't yet committed to a running
+  // bhyve guest, i.e. how much headroom is left to start another one.
+  const memoryTotal = host?.memory_total_bytes ?? null;
+  const allocatedToRunningBytes = runningVms.reduce(
+    (sum, vm) => sum + (vm.memory ? parseMemoryBytes(vm.memory) : 0),
+    0,
+  );
+  const availableBytes = memoryTotal != null ? Math.max(memoryTotal - allocatedToRunningBytes, 0) : null;
+  const allocatedPercent = memoryTotal != null ? usagePercent(allocatedToRunningBytes, memoryTotal) : 0;
+
   const datastores = host?.datastores ?? [];
   const datastoresUsed = datastores.reduce((sum, d) => sum + d.used_bytes, 0);
   const datastoresTotal = datastores.reduce((sum, d) => sum + d.total_bytes, 0);
@@ -55,27 +59,29 @@ export function Dashboard() {
       </Typography.Text>
 
       <Row gutter={16} style={{ marginTop: 24 }}>
-        <Col span={6}>
+        <Col span={8}>
           <Card>
             <Statistic title="vCPUs" value={host?.cpu_count ?? "-"} prefix={<DesktopOutlined />} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col span={8}>
           <Card>
-            <Statistic
-              title="VMs running"
-              value={running}
-              valueStyle={{ color: "#389e0d" }}
-              prefix={<PlayCircleOutlined />}
-            />
+            <Row gutter={16}>
+              <Col span={12}>
+                <Statistic title="VMs total" value={vms.length} prefix={<DesktopOutlined />} />
+              </Col>
+              <Col span={12}>
+                <Statistic
+                  title="Running"
+                  value={running}
+                  valueStyle={{ color: "#389e0d" }}
+                  prefix={<PlayCircleOutlined />}
+                />
+              </Col>
+            </Row>
           </Card>
         </Col>
-        <Col span={6}>
-          <Card>
-            <Statistic title="VMs stopped" value={stopped} />
-          </Card>
-        </Col>
-        <Col span={6}>
+        <Col span={8}>
           <Card>
             <Statistic title="Switches" value={switches?.length ?? "-"} prefix={<ClusterOutlined />} />
           </Card>
@@ -85,10 +91,10 @@ export function Dashboard() {
       <Row gutter={16} style={{ marginTop: 16 }}>
         <Col span={12}>
           <Card title="Memory">
-            <Progress percent={memoryPercent} strokeColor={usageColor(memoryPercent)} />
+            <Progress percent={allocatedPercent} strokeColor={usageColor(allocatedPercent)} />
             <Typography.Text type="secondary">
-              {host?.memory_total_bytes != null && host?.memory_free_bytes != null
-                ? `${formatBytes(host.memory_total_bytes - host.memory_free_bytes)} / ${formatBytes(host.memory_total_bytes)}`
+              {availableBytes != null
+                ? `${formatBytes(availableBytes)} available for more VMs (${formatBytes(allocatedToRunningBytes)} allocated to running VMs / ${formatBytes(memoryTotal!)} total)`
                 : "-"}
             </Typography.Text>
           </Card>
@@ -117,23 +123,6 @@ export function Dashboard() {
             )}
           </Card>
         </Col>
-      </Row>
-
-      <Typography.Title level={5} style={{ marginTop: 24 }}>
-        VMs
-      </Typography.Title>
-      <Row gutter={[16, 16]}>
-        {vms.map((vm: VmSummary) => (
-          <Col span={8} key={vm.name}>
-            <Card size="small" title={vm.name}>
-              <Tag color={vm.status === "running" ? "green" : "default"}>{vm.status}</Tag>
-              <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
-                {vm.cpu} vCPU, {vm.memory}
-                {vm.switches.length ? ` · ${vm.switches.join(", ")}` : ""}
-              </Typography.Text>
-            </Card>
-          </Col>
-        ))}
       </Row>
     </div>
   );
