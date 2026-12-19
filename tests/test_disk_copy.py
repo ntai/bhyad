@@ -10,7 +10,6 @@ from app.api import vms as vms_module
 from app.db import get_session_factory
 from app.main import app
 from app.storage import disk_copy
-from app.storage import disks as disks_storage
 from app.storage import settings as settings_storage
 from app.vmbhyve import guest as guest_module
 from tests.conftest import make_token
@@ -39,18 +38,17 @@ def guest(tmp_path):
     return tmp_path, guest_dir
 
 
-def test_create_copy_job_rejects_unregistered_destination(guest, session):
+def test_create_copy_job_rejects_nonexistent_destination(guest, session):
     datastore_path, _guest_dir = guest
-    with pytest.raises(disk_copy.DiskCopyError, match="isn't a configured"):
+    with pytest.raises(disk_copy.DiskCopyError, match="is not a directory on this host"):
         disk_copy.create_copy_job(
-            session, datastore_path, "web1", 0, destination_directory="/not/registered"
+            session, datastore_path, "web1", 0, destination_directory="/no/such/directory"
         )
 
 
 def test_create_copy_job_rejects_missing_disk(guest, session, tmp_path_factory):
     datastore_path, _guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     with pytest.raises(disk_copy.DiskCopyError, match="disk5 not found"):
         disk_copy.create_copy_job(
             session, datastore_path, "web1", 5, destination_directory=str(backup_dir)
@@ -63,7 +61,6 @@ def test_create_copy_job_rejects_raw_passthrough_disk(guest, session, tmp_path_f
         'cpu="2"\nmemory="1G"\ndisk0_type="virtio-blk"\ndisk0_dev="custom"\ndisk0_name="/dev/da9"\n'
     )
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     with pytest.raises(disk_copy.DiskCopyError, match="raw passthrough"):
         disk_copy.create_copy_job(
             session, datastore_path, "web1", 0, destination_directory=str(backup_dir)
@@ -73,7 +70,6 @@ def test_create_copy_job_rejects_raw_passthrough_disk(guest, session, tmp_path_f
 def test_create_copy_job_rejects_running_vm(guest, session, monkeypatch, tmp_path_factory):
     datastore_path, _guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     monkeypatch.setattr(guest_module, "_is_running", lambda name: name == "web1")
     with pytest.raises(disk_copy.DiskCopyError, match="stop the VM"):
         disk_copy.create_copy_job(
@@ -85,7 +81,6 @@ def test_create_copy_job_rejects_existing_destination_file(guest, session, tmp_p
     datastore_path, _guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
     (backup_dir / "disk0.img").write_bytes(b"already here")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     with pytest.raises(disk_copy.DiskCopyError, match="already exists"):
         disk_copy.create_copy_job(
             session, datastore_path, "web1", 0, destination_directory=str(backup_dir)
@@ -107,7 +102,6 @@ def test_create_copy_job_accepts_vm_dir_as_destination(guest, session, tmp_path_
 def test_create_copy_job_accepts_custom_filename(guest, session, tmp_path_factory):
     datastore_path, _guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
 
     job = disk_copy.create_copy_job(
         session,
@@ -124,7 +118,6 @@ def test_create_copy_job_accepts_custom_filename(guest, session, tmp_path_factor
 def test_run_copy_job_copies_file_and_marks_done(guest, session, tmp_path_factory):
     datastore_path, guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     job = disk_copy.create_copy_job(
         session, datastore_path, "web1", 0, destination_directory=str(backup_dir)
     )
@@ -143,7 +136,6 @@ def test_run_copy_job_copies_file_and_marks_done(guest, session, tmp_path_factor
 def test_run_copy_job_marks_error_on_failure(guest, session, tmp_path_factory, monkeypatch):
     datastore_path, guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     job = disk_copy.create_copy_job(
         session, datastore_path, "web1", 0, destination_directory=str(backup_dir)
     )
@@ -190,7 +182,6 @@ def test_api_copy_disk_not_found_vm(guest, monkeypatch):
 def test_api_copy_disk_kicks_off_job(guest, monkeypatch, tmp_path_factory, session):
     datastore_path, guest_dir = guest
     backup_dir = tmp_path_factory.mktemp("backup")
-    disks_storage.add_disk_directory(session, str(backup_dir))
     fake_settings = dataclasses.replace(auth._settings, datastore_paths=[datastore_path])
     monkeypatch.setattr(vms_module, "get_settings", lambda: fake_settings)
 

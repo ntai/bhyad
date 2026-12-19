@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App as AntdApp } from "antd";
 import { apiClient, unwrap } from "./client";
@@ -20,10 +21,19 @@ export function useIsoFiles() {
   });
 }
 
+export function usePxeIsos() {
+  return useQuery({
+    queryKey: ["pxe-isos"],
+    queryFn: async () => unwrap(await apiClient.GET("/api/isos/pxe-isos")),
+  });
+}
+
 type DownloadJob = { status: string };
 
 export function useDownloadJobs() {
-  return useQuery({
+  const qc = useQueryClient();
+  const wasActive = useRef(false);
+  const query = useQuery({
     queryKey: ["iso-download-jobs"],
     queryFn: async () => unwrap(await apiClient.GET("/api/isos/download-jobs")),
     // Only keep polling while something is actually in flight.
@@ -33,6 +43,22 @@ export function useDownloadJobs() {
       return active ? 3000 : false;
     },
   });
+
+  // The ISO files list (useIsoFiles) has no reason to know about download
+  // jobs, so nothing else refetches it once a job finishes — without this,
+  // a just-downloaded ISO only shows up in "ISO files" after some other
+  // unrelated refetch (e.g. switching tabs). Fires once, on the poll where
+  // polling itself stops (active flips true -> false).
+  useEffect(() => {
+    const jobs = query.data as DownloadJob[] | undefined;
+    const active = jobs?.some((j) => j.status === "pending" || j.status === "downloading") ?? false;
+    if (wasActive.current && !active) {
+      qc.invalidateQueries({ queryKey: ["isos"] });
+    }
+    wasActive.current = active;
+  }, [query.data, qc]);
+
+  return query;
 }
 
 export function useIsoMutations() {

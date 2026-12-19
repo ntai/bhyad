@@ -1,6 +1,6 @@
 import { useInvalidate } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
-import { App as AntdApp, Button } from "antd";
+import { App as AntdApp } from "antd";
 import { apiClient, unwrap } from "./client";
 import { vncUri } from "../utils/vnc";
 
@@ -12,7 +12,7 @@ type VmWithVnc = { name: string; vnc?: { port: number } | null };
 
 export function useVmAction() {
   const invalidate = useInvalidate();
-  const { message, notification } = AntdApp.useApp();
+  const { message } = AntdApp.useApp();
   // id must be passed explicitly — useInvalidate's "detail" case keys off
   // it; without it this only ever refreshed the VMs list query (which
   // doesn't need an id, so start/stop already "worked" there) and never
@@ -25,35 +25,33 @@ export function useVmAction() {
     invalidate({ resource: "vms", invalidates: ["list", "detail"], id: name });
   const onError = (err: unknown) => message.error(errorDetail(err));
 
-  const offerVnc = (vm: VmWithVnc, verb: string) => {
+  // Navigating to a vnc:// URL hands it off to whatever the OS/browser has
+  // registered as that scheme's handler (e.g. TigerVNC Viewer on macOS) —
+  // the browser itself prompts for permission the first time, not bhyad.
+  //
+  // Both start/restart below always pass wait_for_vnc: true — that holds
+  // the guest's vCPUs until a VNC client actually connects (see
+  // bhyve.build_plan), so this auto-opened link can never lose the race
+  // against the BIOS/boot screen no matter how long the OS takes to
+  // launch the viewer. Only autostart (app/cli.py, run unattended at
+  // boot with no one around to connect) skips this — it calls
+  // actions.start_guest directly, bypassing this API path entirely.
+  const openVnc = (vm: VmWithVnc) => {
     if (!vm.vnc) return;
-    const key = `vnc-prompt-${vm.name}`;
-    notification.open({
-      key,
-      message: `${vm.name} ${verb}`,
-      description: "Open a VNC connection to it now?",
-      duration: 12,
-      btn: (
-        <Button
-          type="primary"
-          size="small"
-          onClick={() => {
-            window.location.href = vncUri(vm.vnc!.port);
-            notification.destroy(key);
-          }}
-        >
-          Open VNC
-        </Button>
-      ),
-    });
+    message.info(`Opening VNC connection to ${vm.name}…`);
+    window.location.href = vncUri(vm.vnc.port);
   };
 
   const start = useMutation({
     mutationFn: async (name: string) =>
-      unwrap(await apiClient.POST("/api/vms/{name}/start", { params: { path: { name } } })),
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/start", {
+          params: { path: { name }, query: { wait_for_vnc: true } },
+        }),
+      ),
     onSuccess: (vm, name) => {
       invalidateVm(name);
-      offerVnc(vm, "started");
+      openVnc(vm);
     },
     onError,
   });
@@ -74,10 +72,14 @@ export function useVmAction() {
 
   const restart = useMutation({
     mutationFn: async (name: string) =>
-      unwrap(await apiClient.POST("/api/vms/{name}/restart", { params: { path: { name } } })),
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/restart", {
+          params: { path: { name }, query: { wait_for_vnc: true } },
+        }),
+      ),
     onSuccess: (vm, name) => {
       invalidateVm(name);
-      offerVnc(vm, "restarted");
+      openVnc(vm);
     },
     onError,
   });
@@ -121,11 +123,19 @@ export function useVmAction() {
   });
 
   const attachCdrom = useMutation({
-    mutationFn: async ({ name, iso_path }: { name: string; iso_path: string }) =>
+    mutationFn: async ({
+      name,
+      iso_path,
+      boot_first,
+    }: {
+      name: string;
+      iso_path: string;
+      boot_first?: boolean;
+    }) =>
       unwrap(
         await apiClient.POST("/api/vms/{name}/cdrom", {
           params: { path: { name } },
-          body: { iso_path },
+          body: { iso_path, boot_first: boot_first ?? false },
         }),
       ),
     onSuccess: (_data, { name }) => {

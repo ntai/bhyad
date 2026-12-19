@@ -102,62 +102,72 @@ export function VmList() {
               {operator && (
                 <EditButton hideText size="small" recordItemId={vm.name} resource="vms" />
               )}
-              {vm.vnc && (
-                <Button
-                  size="small"
-                  icon={<DesktopOutlined />}
-                  href={vncUri(vm.vnc.port)}
-                  title="Open VNC"
-                />
-              )}
-              {operator && vm.status === "stopped" && (
+              <Button
+                size="small"
+                icon={<DesktopOutlined />}
+                href={vm.vnc ? vncUri(vm.vnc.port) : undefined}
+                disabled={!vm.vnc}
+                title="Open VNC"
+              />
+              {operator && (
                 <Popconfirm
                   title={`Start ${vm.name}?`}
                   onConfirm={() => start.mutate(vm.name)}
+                  disabled={vm.status !== "stopped"}
                 >
                   <Button
                     size="small"
                     icon={<PlayCircleOutlined />}
                     loading={start.isPending && start.variables === vm.name}
+                    disabled={vm.status !== "stopped"}
                   />
                 </Popconfirm>
               )}
-              {operator && vm.status === "running" && (
-                <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
+              {operator && (
+                <Popconfirm
+                  title={`Stop ${vm.name}?`}
+                  onConfirm={() => stop.mutate(vm.name)}
+                  disabled={vm.status !== "running"}
+                >
                   <Button
                     size="small"
                     danger
                     icon={<StopOutlined />}
                     loading={stop.isPending && stop.variables === vm.name}
+                    disabled={vm.status !== "running"}
                     title="Stop (graceful)"
                   />
                 </Popconfirm>
               )}
-              {operator && vm.status === "running" && (
+              {operator && (
                 <Popconfirm
                   title={`Restart ${vm.name}?`}
                   description="Graceful ACPI shutdown, then starts back up."
                   onConfirm={() => restart.mutate(vm.name)}
+                  disabled={vm.status !== "running"}
                 >
                   <Button
                     size="small"
                     icon={<ReloadOutlined />}
                     loading={restart.isPending && restart.variables === vm.name}
+                    disabled={vm.status !== "running"}
                     title="Restart (soft)"
                   />
                 </Popconfirm>
               )}
-              {operator && vm.status === "running" && (
+              {operator && (
                 <Popconfirm
                   title={`Hard power off ${vm.name}?`}
                   description="Bypasses the guest entirely — use only if Stop doesn't work."
                   onConfirm={() => poweroff.mutate(vm.name)}
+                  disabled={vm.status !== "running"}
                 >
                   <Button
                     size="small"
                     danger
                     icon={<PoweroffOutlined />}
                     loading={poweroff.isPending && poweroff.variables === vm.name}
+                    disabled={vm.status !== "running"}
                     title="Power off (hard)"
                   />
                 </Popconfirm>

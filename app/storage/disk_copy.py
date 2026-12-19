@@ -8,8 +8,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..models import DiskCopyJob
 from ..vmbhyve.guest import GuestStatus, load_guest
-from . import disks as disks_storage
-from . import settings as settings_storage
 
 _CHUNK_SIZE = 4 * 1024 * 1024
 _PROGRESS_EVERY_BYTES = 32 * _CHUNK_SIZE
@@ -50,15 +48,6 @@ def create_copy_job(
     filename: str | None = None,
 ) -> DiskCopyJob:
     source = _disk_source_path(datastore_path, guest_name, disk_index)
-
-    # Same "must already be registered" rule as every other directory this
-    # app accepts from the API — a datastore or a disk storage directory —
-    # rather than taking an arbitrary host path straight from a request.
-    allowed = set(settings_storage.get_vm_dirs(session)) | set(disks_storage.list_disk_directories(session))
-    if destination_directory not in allowed:
-        raise DiskCopyError(
-            f"{destination_directory!r} isn't a configured datastore or disk storage directory"
-        )
 
     directory = Path(destination_directory)
     if not directory.is_dir():

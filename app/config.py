@@ -83,6 +83,13 @@ class SmtpSettings:
 
 
 @dataclass(frozen=True)
+class PxeIsoConfig:
+    label: str
+    url: str
+    filename: str
+
+
+@dataclass(frozen=True)
 class Settings:
     datastore_paths: list[Path]
     keycloak_issuer: str
@@ -110,6 +117,11 @@ class Settings:
     keycloak_admin_username: str | None
     keycloak_admin_password: str | None
     smtp: SmtpSettings | None
+    # Known-working netboot ISOs (e.g. netboot.xyz, plain iPXE) that the
+    # Storage page offers to download on demand for PXE-via-CD-ROM
+    # boot-priority (see actions.attach_iso's boot_first). Optional like
+    # smtp/keycloak_admin above — the feature is just hidden if empty.
+    pxe_isos: list[PxeIsoConfig]
 
 
 def _vm_dirs_from_db(database_url: str) -> list[str] | None:
@@ -192,6 +204,12 @@ def get_settings() -> Settings:
         else None
     )
 
+    pxe_isos = [
+        PxeIsoConfig(label=item.get("label", item.get("filename", "")), url=item["url"], filename=item["filename"])
+        for item in (config.get("pxe_isos") or [])
+        if isinstance(item, dict) and item.get("url") and item.get("filename")
+    ]
+
     return Settings(
         datastore_paths=datastore_paths,
         keycloak_issuer=issuer,
@@ -206,4 +224,5 @@ def get_settings() -> Settings:
         keycloak_admin_username=keycloak_admin_username,
         keycloak_admin_password=keycloak_admin_password,
         smtp=smtp,
+        pxe_isos=pxe_isos,
     )

@@ -22,22 +22,12 @@ from ..schemas import (
     VmUpdate,
 )
 from ..storage import disk_copy
-from ..storage import disks as disk_storage
 from ..storage import isos
 from ..storage import settings as settings_storage
 from ..vmbhyve import actions
 from ..vmbhyve.guest import Guest, find_guest_datastore, list_guests, load_guest
 
 router = APIRouter(prefix="/api/vms", tags=["vms"])
-
-
-def _check_disk_directory(session: Session, directory: str | None) -> None:
-    if directory is None:
-        return
-    if directory not in disk_storage.list_disk_directories(session):
-        raise HTTPException(
-            status_code=409, detail=f"{directory!r} is not a configured disk storage directory"
-        )
 
 
 def _check_iso_path(session: Session, iso_path: str | None) -> None:
@@ -98,8 +88,6 @@ def create_vm(
             )
         datastore_path = candidates[0]
 
-    for disk in payload.disks:
-        _check_disk_directory(session, disk.directory)
     _check_iso_path(session, payload.iso_path)
 
     try:
@@ -160,7 +148,6 @@ def add_disk(
 ) -> VmDetail:
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
-    _check_disk_directory(session, payload.directory)
     try:
         actions.add_disk(datastore_path, name, size=payload.size, directory=payload.directory)
     except actions.VmActionError as exc:
@@ -210,7 +197,7 @@ def attach_cdrom(
     _check_iso_path(session, payload.iso_path)
 
     try:
-        actions.attach_iso(datastore_path, name, iso_path=payload.iso_path)
+        actions.attach_iso(datastore_path, name, iso_path=payload.iso_path, boot_first=payload.boot_first)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)
@@ -313,12 +300,21 @@ def destroy_vm(
 
 @router.post("/{name}/start", status_code=202, response_model=VmDetail)
 def start_vm(
-    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+    name: str,
+    wait_for_vnc: bool = False,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
 ) -> VmDetail:
+    """wait_for_vnc holds the guest's vCPUs until a VNC client actually
+    connects (see bhyve.build_plan) — lets the UI's auto-open-VNC-on-start
+    action catch the BIOS screen every time, with no race against however
+    long the OS takes to launch the viewer. Returns as soon as the bhyve
+    process itself is confirmed alive, same as any other start — this
+    doesn't block the HTTP request on a client actually connecting."""
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
     try:
-        actions.start_guest(datastore_path, name)
+        actions.start_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)
@@ -357,16 +353,20 @@ def poweroff_vm(
 
 @router.post("/{name}/restart", status_code=202, response_model=VmDetail)
 def restart_vm(
-    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+    name: str,
+    wait_for_vnc: bool = False,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
 ) -> VmDetail:
     """Soft restart — the same graceful ACPI event /stop sends, then
     starts the guest again once it's actually finished powering off.
     Blocks for up to actions.restart_guest's timeout; doesn't escalate to
-    a hard power off on its own if the guest ignores ACPI."""
+    a hard power off on its own if the guest ignores ACPI. wait_for_vnc —
+    see start_vm."""
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
     try:
-        actions.restart_guest(datastore_path, name)
+        actions.restart_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)

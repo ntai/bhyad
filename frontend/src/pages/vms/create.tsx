@@ -1,26 +1,59 @@
+import { useEffect } from "react";
 import { Create, useForm } from "@refinedev/antd";
-import { Button, Checkbox, Form, Input, Select, Space, Typography } from "antd";
+import { useList } from "@refinedev/core";
+import { AutoComplete, Button, Checkbox, Form, Input, Select, Space, TreeSelect, Typography } from "antd";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
-import { useDiskDirectories } from "../../providers/disks";
 import { useIsoFiles } from "../../providers/isos";
 import { useHostInfo } from "../../providers/host";
 import { useSettings } from "../../providers/settings";
+import { useSwitches } from "../../providers/switches";
+import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
+import { MemorySizeInput } from "../../components/memory-size-input";
+import { DiskSizeInput } from "../../components/disk-size-input";
+import { DirectoryPicker } from "../../components/directory-picker";
 
 type VmCreate = components["schemas"]["VmCreate"];
+type VmSummary = components["schemas"]["VmSummary"];
 
 export function VmCreatePage() {
   const { formProps, saveButtonProps } = useForm<VmCreate>({ resource: "vms" });
-  const { data: diskDirectories } = useDiskDirectories();
   const { data: isoFiles } = useIsoFiles();
   const { data: host } = useHostInfo();
   const { data: settings } = useSettings();
+  const { data: switchList } = useSwitches();
+  const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
 
   const vmDirs = settings?.vm_dirs ?? [];
-  const directoryOptions = diskDirectories?.map((path) => ({ value: path, label: path })) ?? [];
-  const directoryPlaceholder = host?.datastores.length
-    ? `in VM directory (${host.datastores[0].path})`
-    : "in VM directory";
+  const nameValue = Form.useWatch("name", formProps.form);
+  const datastoreValue = Form.useWatch("datastore", formProps.form);
+  const vmDir = datastoreValue ?? vmDirs[0];
+  const vmConfigDir = vmDir ? `${vmDir}/${nameValue || "<name>"}` : undefined;
+  const directoryPlaceholder = vmDir ? `in VM directory (${vmDir})` : "in VM directory";
+  const cpuOptions = Array.from({ length: host?.cpu_count ?? 0 }, (_, i) => {
+    const n = String(i + 1);
+    return { value: n, label: n };
+  });
+  const availableMemoryBytes = computeAvailableMemoryBytes(host?.memory_total_bytes, vmsResult.data);
+  const switchTreeData = (switchList ?? []).map((sw) => ({
+    title: `${sw.name} (${sw.bridge ?? "no bridge yet"})`,
+    value: sw.name,
+    key: sw.name,
+    children: sw.ports.map((port) => ({
+      title: port,
+      value: `${sw.name}/${port}`,
+      key: `${sw.name}/${port}`,
+      selectable: false,
+    })),
+  }));
+
+  const hasPublicSwitch = (switchList ?? []).some((sw) => sw.name === "public");
+  useEffect(() => {
+    if (hasPublicSwitch && !formProps.form?.isFieldTouched("switch")) {
+      formProps.form?.setFieldValue("switch", "public");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPublicSwitch]);
 
   return (
     <Create title="Create VM" saveButtonProps={saveButtonProps}>
@@ -32,11 +65,30 @@ export function VmCreatePage() {
         >
           <Input placeholder="my-new-vm" />
         </Form.Item>
-        <Form.Item label="CPU" name="cpu" initialValue="2">
-          <Input placeholder="2" />
+        <Form.Item
+          label="CPU"
+          name="cpu"
+          initialValue="2"
+          rules={[{ required: true, pattern: /^[1-9]\d*$/, message: "whole number of vCPUs" }]}
+        >
+          <AutoComplete options={cpuOptions} placeholder="2" style={{ width: 120 }} />
         </Form.Item>
-        <Form.Item label="Memory" name="memory" initialValue="2G">
-          <Input placeholder="2G" />
+        <Form.Item
+          label="Memory"
+          name="memory"
+          initialValue="2G"
+          tooltip={`Available for a new VM: ${formatBytes(availableMemoryBytes)}`}
+          rules={[
+            { required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 2G or 512M" },
+            {
+              validator: (_, value: string) =>
+                !value || parseMemoryBytes(value) <= availableMemoryBytes
+                  ? Promise.resolve()
+                  : Promise.reject(new Error(`Exceeds available memory (${formatBytes(availableMemoryBytes)})`)),
+            },
+          ]}
+        >
+          <MemorySizeInput />
         </Form.Item>
         {vmDirs.length > 1 && (
           <Form.Item
@@ -49,6 +101,11 @@ export function VmCreatePage() {
         )}
 
         <Form.Item label="Disks" required>
+          {vmConfigDir && (
+            <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
+              VM directory: <Typography.Text code>{vmConfigDir}</Typography.Text>
+            </Typography.Paragraph>
+          )}
           <Form.List name="disks" initialValue={[{ size: "20G" }]}>
             {(fields, { add, remove }) => (
               <>
@@ -61,13 +118,12 @@ export function VmCreatePage() {
                       ]}
                       noStyle
                     >
-                      <Input placeholder="20G" style={{ width: 120 }} />
+                      <DiskSizeInput />
                     </Form.Item>
                     <Form.Item name={[field.name, "directory"]} noStyle>
-                      <Select
-                        allowClear
+                      <DirectoryPicker
                         placeholder={directoryPlaceholder}
-                        options={directoryOptions}
+                        defaultPath={vmDir}
                         style={{ width: 320 }}
                       />
                     </Form.Item>
@@ -101,7 +157,18 @@ export function VmCreatePage() {
           name="switch"
           tooltip="Must already exist (create it under Switches) — bhyad doesn't create switches here."
         >
-          <Input placeholder="public" />
+          <TreeSelect
+            allowClear
+            showSearch
+            treeDefaultExpandAll
+            placeholder={
+              switchTreeData.length ? "Pick a switch" : "No switches found — create one under Switches"
+            }
+            treeData={switchTreeData}
+            filterTreeNode={(input, node) =>
+              (node.value as string).toLowerCase().includes(input.toLowerCase())
+            }
+          />
         </Form.Item>
         <Form.Item label="Enable graphics/VNC" name="graphics" valuePropName="checked" initialValue={true}>
           <Checkbox />

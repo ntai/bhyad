@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Edit, ListButton, RefreshButton, useForm } from "@refinedev/antd";
-import { useGo, type HttpError } from "@refinedev/core";
+import { useGo, useList, type HttpError } from "@refinedev/core";
 import {
   Alert,
+  AutoComplete,
   Button,
   Checkbox,
   Form,
@@ -28,16 +29,19 @@ import {
 import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
 import { canOperate } from "../../providers/auth";
-import { useDiskCopyJobs, useDiskCopyMutation, useDiskDirectories } from "../../providers/disks";
+import { useDiskCopyJobs, useDiskCopyMutation } from "../../providers/disks";
 import { useHostInfo } from "../../providers/host";
 import { useIsoFiles } from "../../providers/isos";
-import { useSettings } from "../../providers/settings";
 import { useSwitches } from "../../providers/switches";
-import { formatBytes } from "../../utils/format";
+import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
 import { describeDeleteImpact } from "../../utils/deleteVm";
+import { MemorySizeInput } from "../../components/memory-size-input";
+import { DiskSizeInput } from "../../components/disk-size-input";
+import { DirectoryPicker } from "../../components/directory-picker";
 
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
+type VmSummary = components["schemas"]["VmSummary"];
 
 export function VmEditPage() {
   const { formProps, saveButtonProps, query } = useForm<VmDetail, HttpError, VmUpdate>({
@@ -60,13 +64,12 @@ export function VmEditPage() {
   } = useVmAction();
   const operator = canOperate();
   const go = useGo();
-  const { data: diskDirectories } = useDiskDirectories();
   const { data: host } = useHostInfo();
   const { data: isoFiles } = useIsoFiles();
-  const { data: settings } = useSettings();
   const { data: copyJobs } = useDiskCopyJobs();
   const copyDisk = useDiskCopyMutation();
   const { data: switchList } = useSwitches();
+  const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
 
   const switchTreeData = (switchList ?? []).map((sw) => ({
     title: `${sw.name} (${sw.bridge ?? "no bridge yet"})`,
@@ -85,7 +88,7 @@ export function VmEditPage() {
   const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [isoModalOpen, setIsoModalOpen] = useState(false);
-  const [isoForm] = Form.useForm<{ iso_path: string }>();
+  const [isoForm] = Form.useForm<{ iso_path: string; boot_first: boolean }>();
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
   const [networkForm] = Form.useForm<{ switch?: string }>();
   const [copyModalDiskIndex, setCopyModalDiskIndex] = useState<number>();
@@ -93,12 +96,19 @@ export function VmEditPage() {
 
   const disks = vm?.disks ?? [];
   const lastDiskIndex = disks.length - 1;
+  const vmConfigDir = vm ? `${vm.datastore}/${vm.name}` : undefined;
   const availablePhysicalDisks = (host?.disks ?? []).filter((d) => d.used_by.length === 0);
+  const cpuOptions = Array.from({ length: host?.cpu_count ?? 0 }, (_, i) => {
+    const n = String(i + 1);
+    return { value: n, label: n };
+  });
+  const availableMemoryBytes = computeAvailableMemoryBytes(
+    host?.memory_total_bytes,
+    vmsResult.data,
+    vm?.name,
+  );
   const networks = vm?.networks ?? [];
   const lastNetworkIndex = networks.length - 1;
-  const copyDestinationOptions = Array.from(
-    new Set([...(settings?.vm_dirs ?? []), ...(diskDirectories ?? [])]),
-  ).map((path) => ({ value: path, label: path }));
   const guestCopyJobs = (copyJobs ?? []).filter((job) => job.guest_name === vm?.name);
 
   return (
@@ -172,14 +182,23 @@ export function VmEditPage() {
           name="cpu"
           rules={[{ pattern: /^[1-9]\d*$/, message: "whole number of vCPUs" }]}
         >
-          <Input placeholder="2" />
+          <AutoComplete options={cpuOptions} placeholder="2" style={{ width: 120 }} />
         </Form.Item>
         <Form.Item
           label="Memory"
           name="memory"
-          rules={[{ pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 2G or 512M" }]}
+          tooltip={`Available for this VM: ${formatBytes(availableMemoryBytes)}`}
+          rules={[
+            { pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 2G or 512M" },
+            {
+              validator: (_, value: string) =>
+                !value || parseMemoryBytes(value) <= availableMemoryBytes
+                  ? Promise.resolve()
+                  : Promise.reject(new Error(`Exceeds available memory (${formatBytes(availableMemoryBytes)})`)),
+            },
+          ]}
         >
-          <Input placeholder="2G" />
+          <MemorySizeInput />
         </Form.Item>
         <Form.Item name="autostart" valuePropName="checked">
           <Checkbox>Start at boot</Checkbox>
@@ -334,13 +353,12 @@ export function VmEditPage() {
             name="size"
             rules={[{ required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" }]}
           >
-            <Input placeholder="20G" />
+            <DiskSizeInput />
           </Form.Item>
           <Form.Item label="Location" name="directory">
-            <Select
-              allowClear
-              placeholder="in VM directory"
-              options={diskDirectories?.map((path) => ({ value: path, label: path }))}
+            <DirectoryPicker
+              placeholder={vmConfigDir ? `in VM directory (${vmConfigDir})` : "in VM directory"}
+              defaultPath={vmConfigDir}
             />
           </Form.Item>
         </Form>
@@ -400,10 +418,10 @@ export function VmEditPage() {
         okText="Attach"
         okButtonProps={{ loading: attachCdrom.isPending }}
         onOk={async () => {
-          const { iso_path } = await isoForm.validateFields();
+          const { iso_path, boot_first } = await isoForm.validateFields();
           if (!vm) return;
           attachCdrom.mutate(
-            { name: vm.name, iso_path },
+            { name: vm.name, iso_path, boot_first },
             {
               onSuccess: () => {
                 setIsoModalOpen(false);
@@ -413,7 +431,7 @@ export function VmEditPage() {
           );
         }}
       >
-        <Form form={isoForm} layout="vertical">
+        <Form form={isoForm} layout="vertical" initialValues={{ boot_first: false }}>
           <Form.Item label="ISO" name="iso_path" rules={[{ required: true }]}>
             <Select
               placeholder={isoFiles?.length ? "Select an ISO" : "No ISOs found — add a directory in Storage"}
@@ -423,9 +441,14 @@ export function VmEditPage() {
               }))}
             />
           </Form.Item>
+          <Form.Item name="boot_first" valuePropName="checked">
+            <Checkbox>Boot from this ISO first</Checkbox>
+          </Form.Item>
         </Form>
         <Typography.Text type="secondary">
-          Attached as a new disk — takes effect on the next start.
+          Attached as a new disk — takes effect on the next start. &quot;Boot from this ISO
+          first&quot; forces it ahead of existing disks (e.g. a netboot/PXE ISO used to re-image
+          a master disk), without removing them.
         </Typography.Text>
       </Modal>
 
@@ -499,9 +522,9 @@ export function VmEditPage() {
             label="Destination"
             name="destination_directory"
             rules={[{ required: true }]}
-            tooltip="A configured datastore or disk storage directory — manage the list under Storage."
+            tooltip="Any existing directory on the host."
           >
-            <Select placeholder="Where to copy it" options={copyDestinationOptions} />
+            <DirectoryPicker placeholder="Where to copy it" />
           </Form.Item>
           <Form.Item
             label="Filename"

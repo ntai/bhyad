@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
-from ..auth import User, require_viewer
+from ..auth import User, require_operator, require_viewer
 from ..config import get_settings
-from ..host import get_host_info
-from ..schemas import HostInfoOut
+from ..host import BrowseError, create_directory, get_host_info, list_directory_entries, list_zfs_datasets
+from ..schemas import CreateDirectoryRequest, DirectoryEntryOut, DirectoryListingOut, HostInfoOut, ZfsDatasetOut
 
 router = APIRouter(prefix="/api/host", tags=["host"])
 
@@ -14,3 +14,35 @@ router = APIRouter(prefix="/api/host", tags=["host"])
 def get_host(user: User = Depends(require_viewer)) -> HostInfoOut:
     settings = get_settings()
     return HostInfoOut.from_host_info(get_host_info(settings.datastore_paths))
+
+
+@router.get("/zfs-datasets", response_model=list[ZfsDatasetOut])
+def get_zfs_datasets(user: User = Depends(require_viewer)) -> list[ZfsDatasetOut]:
+    return [ZfsDatasetOut(name=d.name, mountpoint=d.mountpoint) for d in list_zfs_datasets()]
+
+
+@router.get("/browse", response_model=DirectoryListingOut)
+def browse_directory(
+    path: str | None = None, user: User = Depends(require_operator)
+) -> DirectoryListingOut:
+    """Backs the directory-picker dialog used wherever a VM disk's
+    location is chosen — operator-gated since it exposes the host's
+    filesystem layout (not just VM-related paths) and is only ever a
+    prelude to an operator-only write."""
+    try:
+        listing = list_directory_entries(path)
+    except BrowseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DirectoryListingOut.from_listing(listing)
+
+
+@router.post("/browse", response_model=DirectoryEntryOut, status_code=201)
+def make_directory(
+    payload: CreateDirectoryRequest, user: User = Depends(require_operator)
+) -> DirectoryEntryOut:
+    """The directory-picker's "New folder" action."""
+    try:
+        entry = create_directory(payload.parent, payload.name)
+    except BrowseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DirectoryEntryOut(name=entry.name, path=entry.path)

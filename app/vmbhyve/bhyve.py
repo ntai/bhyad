@@ -100,13 +100,26 @@ class LaunchPlan:
     uuid_generated: bool = False
 
 
-def build_plan(name: str, guest_dir: Path, datastore_path: Path, config: dict[str, str]) -> LaunchPlan:
+def build_plan(
+    name: str, guest_dir: Path, datastore_path: Path, config: dict[str, str], *, wait_for_vnc: bool = False
+) -> LaunchPlan:
     """Work out the bhyve argv (minus tap device names, filled in by the
     caller once netconf.create_tap has actually made them) for a UEFI guest.
 
     Deliberately narrower than vm-bhyve's vm::run: UEFI loader only, no
     install ISO, no passthru/sound/virtio-console/rand, no zvol/iscsi disks,
     no ahci multi-device controllers. Guests using those need `vm` itself.
+
+    wait_for_vnc is a one-shot, per-launch override (never persisted to the
+    guest's .conf) — it maps to fbuf's own "wait" sub-option, which blocks
+    the guest's vCPUs from running at all until a VNC client actually
+    connects (confirmed in /usr/src/usr.sbin/bhyve/rfb.c: rfb_init blocks
+    on a condition variable before bhyverun ever enters the vcpu loop).
+    That's what lets a UI's "open VNC" action race-free catch the BIOS
+    screen — the guest simply doesn't exist yet, computationally, until
+    the viewer is attached. Deliberately not a saved .conf setting: an
+    unattended autostart VM (no one around to connect a VNC client) would
+    hang forever at boot if this were ever left on by default.
     """
     loader = config.get("loader", "")
     if loader not in _SUPPORTED_LOADERS:
@@ -203,6 +216,8 @@ def build_plan(name: str, guest_dir: Path, datastore_path: Path, config: dict[st
         password = config.get("vnc_password")
         if password:
             fbuf_conf += f",password={password}"
+        if wait_for_vnc:
+            fbuf_conf += ",wait"
         fbuf_device = f"-s {slot}:0,fbuf,{fbuf_conf}"
         console_lines.append(f"vnc={listen}:{port_num}")
         slot += 1

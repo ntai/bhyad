@@ -25,6 +25,22 @@ export function parseMemoryBytes(value: string): number {
   return Math.round(Number(amount) * MEMORY_UNIT_MULTIPLIERS[unit.toLowerCase()]);
 }
 
+/** How much host RAM isn't currently committed to a running VM — same
+ * capacity-planning number the dashboard shows, reused here to cap what
+ * a VM's memory can be set to. excludeName lets editing a running VM's
+ * own memory not count that VM's own current share against itself. */
+export function computeAvailableMemoryBytes(
+  totalBytes: number | null | undefined,
+  vms: { name: string; status: string; memory: string | null }[],
+  excludeName?: string,
+): number {
+  if (totalBytes == null) return 0;
+  const allocated = vms
+    .filter((vm) => vm.status === "running" && vm.name !== excludeName)
+    .reduce((sum, vm) => sum + (vm.memory ? parseMemoryBytes(vm.memory) : 0), 0);
+  return Math.max(totalBytes - allocated, 0);
+}
+
 export function formatUptime(seconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);

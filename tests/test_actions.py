@@ -64,6 +64,23 @@ def test_start_guest_launches_bhyve_and_writes_state(guest, monkeypatch):
     assert (guest_dir / "run.lock").exists()
 
 
+def test_start_guest_wait_for_vnc_appends_wait_to_fbuf(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'graphics="yes"\ngraphics_port="5900"\n'
+    )
+    launch = FakeLaunch()
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+
+    actions.start_guest(datastore_path, "web1", wait_for_vnc=True)
+
+    argv = launch.calls[0]
+    fbuf_arg = next(part for part in argv if ",fbuf," in part)
+    assert fbuf_arg.endswith(",wait")
+
+
 def test_start_guest_rejects_already_running(guest, monkeypatch):
     datastore_path, guest_dir = guest
     (guest_dir / "bhyad.pid").write_text("123")
@@ -584,6 +601,39 @@ def test_attach_iso_rejects_missing_file(guest):
     datastore_path, _ = guest
     with pytest.raises(actions.VmActionError, match="does not exist"):
         actions.attach_iso(datastore_path, "web1", iso_path="/no/such.iso")
+
+
+def test_attach_iso_boot_first_sets_bootindex_on_iso_and_existing_disks(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+        + 'disk1_type="virtio-blk"\ndisk1_name="disk1.img"\n'
+    )
+    iso = tmp_path / "netboot.iso"
+    iso.write_bytes(b"x")
+
+    disk = actions.attach_iso(datastore_path, "web1", iso_path=str(iso), boot_first=True)
+
+    assert disk == "disk2"
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk2_opts="bootindex=0"' in conf
+    assert 'disk0_opts="bootindex=1"' in conf
+    assert 'disk1_opts="bootindex=2"' in conf
+
+
+def test_attach_iso_without_boot_first_sets_no_bootindex(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+
+    actions.attach_iso(datastore_path, "web1", iso_path=str(iso))
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "bootindex" not in conf
 
 
 def test_attach_iso_stacks_on_existing_disks(guest, tmp_path):

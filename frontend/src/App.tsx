@@ -2,6 +2,14 @@ import { useEffect, useState } from "react";
 import { Refine, Authenticated } from "@refinedev/core";
 import { DevtoolsPanel, DevtoolsProvider } from "@refinedev/devtools";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
+import {
+  DashboardOutlined,
+  DesktopOutlined,
+  HddOutlined,
+  ClusterOutlined,
+  SettingOutlined,
+  TeamOutlined,
+} from "@ant-design/icons";
 
 import {
   ErrorComponent,
@@ -61,7 +69,7 @@ function App() {
                   {
                     name: "dashboard",
                     list: "/",
-                    meta: { label: "Dashboard" },
+                    meta: { label: "Dashboard", icon: <DashboardOutlined /> },
                   },
                   {
                     name: "vms",
@@ -69,27 +77,27 @@ function App() {
                     show: "/vms/show/:id",
                     create: "/vms/create",
                     edit: "/vms/edit/:id",
-                    meta: { label: "VMs" },
+                    meta: { label: "VMs", icon: <DesktopOutlined /> },
                   },
                   {
                     name: "isos",
-                    list: "/isos",
-                    meta: { label: "Storage" },
+                    list: "/storage",
+                    meta: { label: "Storage", icon: <HddOutlined /> },
                   },
                   {
                     name: "switches",
                     list: "/switches",
-                    meta: { label: "Switches" },
+                    meta: { label: "Switches", icon: <ClusterOutlined /> },
                   },
                   {
                     name: "settings",
                     list: "/settings",
-                    meta: { label: "Settings" },
+                    meta: { label: "Settings", icon: <SettingOutlined /> },
                   },
                   {
                     name: "users",
                     list: "/users",
-                    meta: { label: "Users", hide: !operator },
+                    meta: { label: "Users", hide: !operator, icon: <TeamOutlined /> },
                   },
                 ]}
                 options={{
@@ -122,7 +130,7 @@ function App() {
                       <Route path="edit/:id" element={<VmEditPage />} />
                       <Route path="show/:id" element={<VmShow />} />
                     </Route>
-                    <Route path="/isos" element={<IsoLibrary />} />
+                    <Route path="/storage" element={<IsoLibrary />} />
                     <Route path="/switches" element={<SwitchList />} />
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route

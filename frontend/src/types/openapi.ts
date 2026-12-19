@@ -169,7 +169,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start Vm */
+        /**
+         * Start Vm
+         * @description wait_for_vnc holds the guest's vCPUs until a VNC client actually
+         *     connects (see bhyve.build_plan) — lets the UI's auto-open-VNC-on-start
+         *     action catch the BIOS screen every time, with no race against however
+         *     long the OS takes to launch the viewer. Returns as soon as the bhyve
+         *     process itself is confirmed alive, same as any other start — this
+         *     doesn't block the HTTP request on a client actually connecting.
+         */
         post: operations["start_vm_api_vms__name__start_post"];
         delete?: never;
         options?: never;
@@ -230,9 +238,27 @@ export interface paths {
          * @description Soft restart — the same graceful ACPI event /stop sends, then
          *     starts the guest again once it's actually finished powering off.
          *     Blocks for up to actions.restart_guest's timeout; doesn't escalate to
-         *     a hard power off on its own if the guest ignores ACPI.
+         *     a hard power off on its own if the guest ignores ACPI. wait_for_vnc —
+         *     see start_vm.
          */
         post: operations["restart_vm_api_vms__name__restart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/isos/pxe-isos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Pxe Isos */
+        get: operations["get_pxe_isos_api_isos_pxe_isos_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -429,20 +455,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/disks/directories": {
+    "/api/host/zfs-datasets": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Disk Directories */
-        get: operations["get_disk_directories_api_disks_directories_get"];
+        /** Get Zfs Datasets */
+        get: operations["get_zfs_datasets_api_host_zfs_datasets_get"];
         put?: never;
-        /** Add Disk Directory */
-        post: operations["add_disk_directory_api_disks_directories_post"];
-        /** Remove Disk Directory */
-        delete: operations["remove_disk_directory_api_disks_directories_delete"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/host/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse Directory
+         * @description Backs the directory-picker dialog used wherever a VM disk's
+         *     location is chosen — operator-gated since it exposes the host's
+         *     filesystem layout (not just VM-related paths) and is only ever a
+         *     prelude to an operator-only write.
+         */
+        get: operations["browse_directory_api_host_browse_get"];
+        put?: never;
+        /**
+         * Make Directory
+         * @description The directory-picker's "New folder" action.
+         */
+        post: operations["make_directory_api_host_browse_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -654,6 +705,18 @@ export interface components {
         CdromAttach: {
             /** Iso Path */
             iso_path: string;
+            /**
+             * Boot First
+             * @default false
+             */
+            boot_first: boolean;
+        };
+        /** CreateDirectoryRequest */
+        CreateDirectoryRequest: {
+            /** Parent */
+            parent: string;
+            /** Name */
+            name: string;
         };
         /** DatastoreUsageOut */
         DatastoreUsageOut: {
@@ -665,6 +728,22 @@ export interface components {
             used_bytes: number;
             /** Free Bytes */
             free_bytes: number;
+        };
+        /** DirectoryEntryOut */
+        DirectoryEntryOut: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
+        /** DirectoryListingOut */
+        DirectoryListingOut: {
+            /** Path */
+            path: string;
+            /** Parent */
+            parent: string | null;
+            /** Entries */
+            entries: components["schemas"]["DirectoryEntryOut"][];
         };
         /** DiskAttach */
         DiskAttach: {
@@ -708,11 +787,6 @@ export interface components {
             size: string;
             /** Directory */
             directory?: string | null;
-        };
-        /** DiskDirectoryRequest */
-        DiskDirectoryRequest: {
-            /** Path */
-            path: string;
         };
         /** DiskHardwareOut */
         DiskHardwareOut: {
@@ -847,6 +921,15 @@ export interface components {
             /** Mac */
             mac: string | null;
         };
+        /** PxeIsoOut */
+        PxeIsoOut: {
+            /** Label */
+            label: string;
+            /** Url */
+            url: string;
+            /** Filename */
+            filename: string;
+        };
         /** RestoreRequest */
         RestoreRequest: {
             /** Yaml */
@@ -860,8 +943,6 @@ export interface components {
             autostart: string[];
             /** Iso Directories */
             iso_directories: string[];
-            /** Disk Directories */
-            disk_directories: string[];
             /** Warnings */
             warnings: string[];
         };
@@ -1054,6 +1135,13 @@ export interface components {
             port: number;
             /** Resolution */
             resolution: string | null;
+        };
+        /** ZfsDatasetOut */
+        ZfsDatasetOut: {
+            /** Name */
+            name: string;
+            /** Mountpoint */
+            mountpoint: string;
         };
     };
     responses: never;
@@ -1454,7 +1542,9 @@ export interface operations {
     };
     start_vm_api_vms__name__start_post: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_vnc?: boolean;
+            };
             header?: never;
             path: {
                 name: string;
@@ -1549,7 +1639,9 @@ export interface operations {
     };
     restart_vm_api_vms__name__restart_post: {
         parameters: {
-            query?: never;
+            query?: {
+                wait_for_vnc?: boolean;
+            };
             header?: never;
             path: {
                 name: string;
@@ -1574,6 +1666,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pxe_isos_api_isos_pxe_isos_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PxeIsoOut"][];
                 };
             };
         };
@@ -1972,7 +2084,7 @@ export interface operations {
             };
         };
     };
-    get_disk_directories_api_disks_directories_get: {
+    get_zfs_datasets_api_host_zfs_datasets_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -1987,31 +2099,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string[];
+                    "application/json": components["schemas"]["ZfsDatasetOut"][];
                 };
             };
         };
     };
-    add_disk_directory_api_disks_directories_post: {
+    browse_directory_api_host_browse_get: {
         parameters: {
-            query?: never;
+            query?: {
+                path?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DiskDirectoryRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            201: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string[];
+                    "application/json": components["schemas"]["DirectoryListingOut"];
                 };
             };
             /** @description Validation Error */
@@ -2025,7 +2135,7 @@ export interface operations {
             };
         };
     };
-    remove_disk_directory_api_disks_directories_delete: {
+    make_directory_api_host_browse_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2034,17 +2144,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DiskDirectoryRequest"];
+                "application/json": components["schemas"]["CreateDirectoryRequest"];
             };
         };
         responses: {
             /** @description Successful Response */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string[];
+                    "application/json": components["schemas"]["DirectoryEntryOut"];
                 };
             };
             /** @description Validation Error */

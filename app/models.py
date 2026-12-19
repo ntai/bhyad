@@ -37,14 +37,6 @@ class IsoDirectory(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
 
 
-class DiskDirectory(Base):
-    __tablename__ = "disk_directories"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    path: Mapped[str] = mapped_column(String, unique=True, nullable=False)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
-
-
 class IsoDownloadJob(Base):
     __tablename__ = "iso_download_jobs"
 

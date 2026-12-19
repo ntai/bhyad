@@ -6,16 +6,24 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Up
 from sqlalchemy.orm import Session
 
 from ..auth import User, require_operator, require_viewer
+from ..config import get_settings
 from ..db import get_session, get_session_factory
 from ..schemas import (
     IsoDirectoryRequest,
     IsoDownloadJobOut,
     IsoDownloadRequest,
     IsoFileOut,
+    PxeIsoOut,
 )
 from ..storage import isos
 
 router = APIRouter(prefix="/api/isos", tags=["isos"])
+
+
+@router.get("/pxe-isos", response_model=list[PxeIsoOut])
+def get_pxe_isos(user: User = Depends(require_viewer)) -> list[PxeIsoOut]:
+    settings = get_settings()
+    return [PxeIsoOut(label=p.label, url=p.url, filename=p.filename) for p in settings.pxe_isos]
 
 
 @router.get("/directories", response_model=list[str])

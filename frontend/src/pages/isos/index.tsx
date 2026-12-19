@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { List } from "@refinedev/antd";
 import {
+  AutoComplete,
   Button,
   Collapse,
   Form,
@@ -15,10 +16,15 @@ import {
   Typography,
 } from "antd";
 import { DeleteOutlined, DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
-import { useIsoDirectories, useIsoFiles, useDownloadJobs, useIsoMutations } from "../../providers/isos";
-import { useDiskDirectories, useDiskDirectoryMutations } from "../../providers/disks";
+import {
+  useIsoDirectories,
+  useIsoFiles,
+  useDownloadJobs,
+  useIsoMutations,
+  usePxeIsos,
+} from "../../providers/isos";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
-import { useHostInfo } from "../../providers/host";
+import { useHostInfo, useZfsDatasets } from "../../providers/host";
 import { canOperate } from "../../providers/auth";
 import { formatBytes } from "../../utils/format";
 
@@ -36,6 +42,15 @@ export function IsoLibrary() {
   const [newVmDir, setNewVmDir] = useState("");
   const { data: host } = useHostInfo();
   const disks = host?.disks ?? [];
+  const { data: zfsDatasets } = useZfsDatasets();
+  const datastoreOptions = (zfsDatasets ?? []).map((d) => ({
+    value: `zfs:${d.name}`,
+    label: `zfs:${d.name} (${d.mountpoint})`,
+  }));
+  const directoryOptions = (zfsDatasets ?? []).map((d) => ({
+    value: d.mountpoint,
+    label: `${d.mountpoint} (zfs:${d.name})`,
+  }));
   const busCounts = disks.reduce<Record<string, number>>((acc, d) => {
     acc[d.bus] = (acc[d.bus] ?? 0) + 1;
     return acc;
@@ -46,11 +61,7 @@ export function IsoLibrary() {
     jobs?.some((j) => j.status === "pending" || j.status === "downloading") ?? false;
   const { data: jobs } = useDownloadJobs();
   const { addDirectory, removeDirectory, upload, startDownload } = useIsoMutations();
-
-  const { data: diskDirectories } = useDiskDirectories();
-  const { addDirectory: addDiskDirectory, removeDirectory: removeDiskDirectory } =
-    useDiskDirectoryMutations();
-  const [newDiskDirectory, setNewDiskDirectory] = useState("");
+  const { data: pxeIsos } = usePxeIsos();
 
   const [newDirectory, setNewDirectory] = useState("");
   const [uploadDirectory, setUploadDirectory] = useState<string>();
@@ -64,8 +75,8 @@ export function IsoLibrary() {
       <Typography.Paragraph type="secondary">
         Where guests themselves live — a new VM picks one of these (defaulting to the first) to hold
         its own <code>.conf</code>, default disk, and console/pid files. A guest's name must be
-        unique across all of them. Separate from the disk storage directories below, which are just
-        extra places an individual disk image can be created.
+        unique across all of them. A VM's individual disks can live anywhere else on the host too,
+        picked via a file-chooser dialog when creating or adding one.
       </Typography.Paragraph>
       <Table
         dataSource={(settings?.vm_dirs ?? []).map((spec) => ({ spec }))}
@@ -96,10 +107,14 @@ export function IsoLibrary() {
       </Table>
       {operator && (
         <Space style={{ marginTop: 8 }}>
-          <Input
+          <AutoComplete
             placeholder="zfs:zfssd1/vms or /mnt/other/vms"
             value={newVmDir}
-            onChange={(e) => setNewVmDir(e.target.value)}
+            onChange={setNewVmDir}
+            options={datastoreOptions}
+            filterOption={(input, option) =>
+              (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
+            }
             style={{ width: 320 }}
           />
           <Button
@@ -115,95 +130,52 @@ export function IsoLibrary() {
         </Space>
       )}
 
-      <Typography.Title level={5} style={{ marginTop: 32 }}>
-        Physical disks
-      </Typography.Title>
-      <Typography.Paragraph type="secondary">
-        {disks.length} disk{disks.length === 1 ? "" : "s"} on this host —{" "}
-        {Object.entries(busCounts)
-          .map(([bus, count]) => `${count} ${bus}`)
-          .join(", ") || "none detected"}
-        .
-      </Typography.Paragraph>
-      <Table dataSource={disks} rowKey="device" pagination={false} size="small">
-        <Table.Column dataIndex="device" title="Device" />
-        <Table.Column dataIndex="model" title="Model" />
-        <Table.Column
-          dataIndex="bus"
-          title="Bus"
-          render={(bus: string) => <Tag color={BUS_COLORS[bus] ?? "default"}>{bus.toUpperCase()}</Tag>}
-        />
-        <Table.Column
-          dataIndex="size_bytes"
-          title="Size"
-          render={(v: number) => formatBytes(v)}
-        />
-        <Table.Column
-          dataIndex="rotational"
-          title="Type"
-          render={(v: boolean | null) => (v === null ? "-" : v ? "HDD" : "SSD")}
-        />
-        <Table.Column
-          dataIndex="used_by"
-          title="Used by"
-          render={(usedBy: string[]) =>
-            usedBy.length ? usedBy.map((name) => <Tag key={name}>{name}</Tag>) : "-"
-          }
-        />
-      </Table>
-
-      <Typography.Title level={5} style={{ marginTop: 32 }}>
-        Disk storage directories
-      </Typography.Title>
-      <Typography.Paragraph type="secondary">
-        Extra places an individual disk image can be created — picked per-disk when creating or
-        adding to a VM, instead of defaulting to that VM's own datastore above.
-      </Typography.Paragraph>
-      <Table
-        dataSource={diskDirectories?.map((path) => ({ path }))}
-        rowKey="path"
-        pagination={false}
-        size="small"
-      >
-        <Table.Column dataIndex="path" title="Path" />
-        {operator && (
-          <Table.Column
-            width={80}
-            render={(_, row: { path: string }) => (
-              <Popconfirm
-                title={`Remove ${row.path}?`}
-                onConfirm={() => removeDiskDirectory.mutate(row.path)}
-              >
-                <Button size="small" danger icon={<DeleteOutlined />} />
-              </Popconfirm>
-            )}
-          />
-        )}
-      </Table>
-      {operator && (
-        <Space style={{ marginTop: 8 }}>
-          <Input
-            placeholder="/path/to/disks"
-            value={newDiskDirectory}
-            onChange={(e) => setNewDiskDirectory(e.target.value)}
-            style={{ width: 320 }}
-          />
-          <Button
-            icon={<PlusOutlined />}
-            loading={addDiskDirectory.isPending}
-            onClick={() => {
-              if (!newDiskDirectory) return;
-              addDiskDirectory.mutate(newDiskDirectory, { onSuccess: () => setNewDiskDirectory("") });
-            }}
-          >
-            Add directory
-          </Button>
-        </Space>
-      )}
-
       <Collapse
         style={{ marginTop: 32 }}
         items={[
+          {
+            key: "physical-disks",
+            label: "Physical disks",
+            children: (
+              <>
+                <Typography.Paragraph type="secondary">
+                  {disks.length} disk{disks.length === 1 ? "" : "s"} on this host —{" "}
+                  {Object.entries(busCounts)
+                    .map(([bus, count]) => `${count} ${bus}`)
+                    .join(", ") || "none detected"}
+                  .
+                </Typography.Paragraph>
+                <Table dataSource={disks} rowKey="device" pagination={false} size="small">
+                  <Table.Column dataIndex="device" title="Device" />
+                  <Table.Column dataIndex="model" title="Model" />
+                  <Table.Column
+                    dataIndex="bus"
+                    title="Bus"
+                    render={(bus: string) => (
+                      <Tag color={BUS_COLORS[bus] ?? "default"}>{bus.toUpperCase()}</Tag>
+                    )}
+                  />
+                  <Table.Column
+                    dataIndex="size_bytes"
+                    title="Size"
+                    render={(v: number) => formatBytes(v)}
+                  />
+                  <Table.Column
+                    dataIndex="rotational"
+                    title="Type"
+                    render={(v: boolean | null) => (v === null ? "-" : v ? "HDD" : "SSD")}
+                  />
+                  <Table.Column
+                    dataIndex="used_by"
+                    title="Used by"
+                    render={(usedBy: string[]) =>
+                      usedBy.length ? usedBy.map((name) => <Tag key={name}>{name}</Tag>) : "-"
+                    }
+                  />
+                </Table>
+              </>
+            ),
+          },
           {
             key: "isos",
             label: "ISOs",
@@ -233,10 +205,14 @@ export function IsoLibrary() {
                 </Table>
                 {operator && (
                   <Space style={{ marginTop: 8 }}>
-                    <Input
+                    <AutoComplete
                       placeholder="/path/to/isos"
                       value={newDirectory}
-                      onChange={(e) => setNewDirectory(e.target.value)}
+                      onChange={setNewDirectory}
+                      options={directoryOptions}
+                      filterOption={(input, option) =>
+                        (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
+                      }
                       style={{ width: 320 }}
                     />
                     <Button
@@ -291,6 +267,30 @@ export function IsoLibrary() {
                     <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
                       Download from URL
                     </Button>
+                    {(pxeIsos ?? []).map((p) => {
+                      const present = isoFiles?.some((iso) => iso.name === p.filename) ?? false;
+                      const canDownload = !present && (directories?.length ?? 0) > 0;
+                      return (
+                        <Button
+                          key={p.filename}
+                          icon={<DownloadOutlined />}
+                          disabled={!canDownload}
+                          loading={
+                            startDownload.isPending && startDownload.variables?.filename === p.filename
+                          }
+                          onClick={() => {
+                            if (!directories?.length) return;
+                            startDownload.mutate({
+                              url: p.url,
+                              directory: directories[0],
+                              filename: p.filename,
+                            });
+                          }}
+                        >
+                          {present ? `${p.label} already downloaded` : `Download ${p.label}`}
+                        </Button>
+                      );
+                    })}
                   </Space>
                 )}
 

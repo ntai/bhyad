@@ -1,3 +1,26 @@
+const VNC_SCHEME_KEY = "vncScheme";
+export const DEFAULT_VNC_SCHEME = "vnc";
+
+/**
+ * A per-browser preference, not a server setting — which VNC client ends
+ * up opening depends entirely on this machine/OS, not on bhyad itself.
+ * Defaults to the standard "vnc:" scheme, which macOS hands to Screen
+ * Sharing; pointing it at a custom scheme (e.g. "bhyad-vnc") only does
+ * anything once something on this machine has actually registered that
+ * scheme — see deploy/macos/README.md for a TigerVNC-launching wrapper.
+ */
+export function getVncScheme(): string {
+  return localStorage.getItem(VNC_SCHEME_KEY) || DEFAULT_VNC_SCHEME;
+}
+
+export function setVncScheme(scheme: string): void {
+  if (scheme && scheme !== DEFAULT_VNC_SCHEME) {
+    localStorage.setItem(VNC_SCHEME_KEY, scheme);
+  } else {
+    localStorage.removeItem(VNC_SCHEME_KEY);
+  }
+}
+
 /**
  * bhyve's fbuf device listens on 0.0.0.0 (or whatever `graphics_listen` is
  * set to), which isn't a connectable address — the actual host to connect
@@ -5,5 +28,5 @@
  * machine as the API, just a different (unproxied, raw TCP) port.
  */
 export function vncUri(port: number): string {
-  return `vnc://${window.location.hostname}:${port}`;
+  return `${getVncScheme()}://${window.location.hostname}:${port}`;
 }

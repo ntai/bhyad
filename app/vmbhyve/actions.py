@@ -189,13 +189,28 @@ def add_disk(datastore_path: Path, name: str, *, size: str, directory: str | Non
     return disk_conf[f"disk{index}_name"]
 
 
-def attach_iso(datastore_path: Path, name: str, *, iso_path: str) -> str:
+def attach_iso(datastore_path: Path, name: str, *, iso_path: str, boot_first: bool = False) -> str:
     """Attach an existing ISO as the next disk{N}, as an ahci-cd device
     pointed straight at the file (disk{N}_dev="custom") — bhyve.py's disk
     loop already handles this generically, it's the API layer that's new.
     Takes effect on the next start. Whether iso_path is actually inside a
     configured ISO repo directory is the caller's job (actions.py has no
-    DB access by design); this only checks the file exists."""
+    DB access by design); this only checks the file exists.
+
+    boot_first forces this ISO to actually be tried before the guest's
+    existing disks — plain PCI slot order isn't enough for that, since a
+    disk that's already bootable (e.g. a "master" image meant to be
+    re-imaged via a netboot/PXE ISO rather than booted normally) would
+    just boot straight through it. bhyve's bootindex mechanism is the
+    real lever (confirmed empirically: a CD-ROM with bootindex=0 is tried
+    before a disk with bootindex=1, even though a NIC's own PXE boot
+    can't be prioritized the same way — this is why PXE-via-netboot-ISO
+    works here but a plain "prefer the NIC" option never could). Every
+    existing disk needs an explicit bootindex too, not just the ISO —
+    bhyve only emits its fw_cfg boot-order file once *any* device has
+    one, and a disk left out of that list isn't guaranteed to be
+    reachable as a fallback if the ISO doesn't take over for some
+    reason."""
     if not is_valid_name(name):
         raise VmActionError("attach-iso", name, "invalid guest name")
     if not Path(iso_path).is_file():
@@ -211,9 +226,15 @@ def attach_iso(datastore_path: Path, name: str, *, iso_path: str) -> str:
     while f"disk{index}_name" in config:
         index += 1
 
+    if boot_first:
+        for other_index in range(index):
+            write_conf_value(conf_file, f"disk{other_index}_opts", f"bootindex={other_index + 1}")
+
     write_conf_value(conf_file, f"disk{index}_type", "ahci-cd")
     write_conf_value(conf_file, f"disk{index}_dev", "custom")
     write_conf_value(conf_file, f"disk{index}_name", iso_path)
+    if boot_first:
+        write_conf_value(conf_file, f"disk{index}_opts", "bootindex=0")
     return f"disk{index}"
 
 
@@ -428,7 +449,7 @@ _MAX_START_ATTEMPTS = 3
 _START_SETTLE_SECONDS = 0.4
 
 
-def start_guest(datastore_path: Path, name: str) -> None:
+def start_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False) -> None:
     if not is_valid_name(name):
         raise VmActionError("start", name, "invalid guest name")
 
@@ -443,7 +464,7 @@ def start_guest(datastore_path: Path, name: str) -> None:
 
     for attempt in range(1, _MAX_START_ATTEMPTS + 1):
         try:
-            plan = bhyve.build_plan(name, guest_dir, datastore_path, config)
+            plan = bhyve.build_plan(name, guest_dir, datastore_path, config, wait_for_vnc=wait_for_vnc)
         except bhyve.LaunchPlanError as exc:
             raise VmActionError("start", name, str(exc)) from exc
 
@@ -588,7 +609,7 @@ _RESTART_POLL_SECONDS = 1.0
 _RESTART_TIMEOUT_SECONDS = 30.0
 
 
-def restart_guest(datastore_path: Path, name: str) -> None:
+def restart_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False) -> None:
     """Soft restart: the same graceful ACPI power button event stop_guest
     already sends, then waits for the guest to actually finish powering
     off before starting it again. Deliberately doesn't escalate to a hard
@@ -608,4 +629,4 @@ def restart_guest(datastore_path: Path, name: str) -> None:
             )
         time.sleep(_RESTART_POLL_SECONDS)
 
-    start_guest(datastore_path, name)
+    start_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)

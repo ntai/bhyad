@@ -6,36 +6,6 @@ function errorDetail(err: unknown): string {
   return (err as { detail?: string })?.detail ?? "Request failed";
 }
 
-export function useDiskDirectories() {
-  return useQuery({
-    queryKey: ["disk-directories"],
-    queryFn: async () => unwrap(await apiClient.GET("/api/disks/directories")),
-  });
-}
-
-export function useDiskDirectoryMutations() {
-  const qc = useQueryClient();
-  const { message } = AntdApp.useApp();
-  const onError = (err: unknown) => message.error(errorDetail(err));
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["disk-directories"] });
-
-  const addDirectory = useMutation({
-    mutationFn: async (path: string) =>
-      unwrap(await apiClient.POST("/api/disks/directories", { body: { path } })),
-    onSuccess: invalidate,
-    onError,
-  });
-
-  const removeDirectory = useMutation({
-    mutationFn: async (path: string) =>
-      unwrap(await apiClient.DELETE("/api/disks/directories", { body: { path } })),
-    onSuccess: invalidate,
-    onError,
-  });
-
-  return { addDirectory, removeDirectory };
-}
-
 type CopyJob = { status: string };
 
 export function useDiskCopyJobs() {

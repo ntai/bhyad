@@ -78,6 +78,38 @@ def test_plan_matches_real_immich_guest_config(tmp_path, firmware_dir, monkeypat
     assert plan.console_lines == ["vnc=0.0.0.0:5900", "com1=/dev/nmdm-immich.1B"]
 
 
+def test_wait_for_vnc_appends_wait_to_fbuf(tmp_path, firmware_dir, monkeypatch):
+    guest_dir = tmp_path / "g1"
+    guest_dir.mkdir()
+    monkeypatch.setattr(bhyve, "find_available_vnc_port", lambda start=5900, limit=200: 5900)
+    config = {"loader": "uefi", "cpu": "1", "memory": "512M", "graphics": "yes"}
+
+    plan = bhyve.build_plan("g1", guest_dir, tmp_path, config, wait_for_vnc=True)
+
+    assert plan.fbuf_device == "-s 4:0,fbuf,tcp=0.0.0.0:5900,wait"
+
+
+def test_wait_for_vnc_false_by_default(tmp_path, firmware_dir, monkeypatch):
+    guest_dir = tmp_path / "g1"
+    guest_dir.mkdir()
+    monkeypatch.setattr(bhyve, "find_available_vnc_port", lambda start=5900, limit=200: 5900)
+    config = {"loader": "uefi", "cpu": "1", "memory": "512M", "graphics": "yes"}
+
+    plan = bhyve.build_plan("g1", guest_dir, tmp_path, config)
+
+    assert plan.fbuf_device == "-s 4:0,fbuf,tcp=0.0.0.0:5900"
+
+
+def test_wait_for_vnc_ignored_without_graphics(tmp_path, firmware_dir, monkeypatch):
+    guest_dir = tmp_path / "g1"
+    guest_dir.mkdir()
+    config = {"loader": "uefi", "cpu": "1", "memory": "512M"}
+
+    plan = bhyve.build_plan("g1", guest_dir, tmp_path, config, wait_for_vnc=True)
+
+    assert plan.fbuf_device is None
+
+
 def test_generates_uuid_and_mac_when_missing(tmp_path, firmware_dir):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()

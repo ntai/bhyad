@@ -10,7 +10,6 @@ from app.api import vms as vms_module
 from app.config import Settings
 from app.db import get_session_factory
 from app.main import app
-from app.storage import disks as disk_storage
 from app.storage import isos
 from app.vmbhyve import actions
 from tests.conftest import make_token
@@ -211,7 +210,9 @@ def test_action_on_guest_in_second_datastore_resolves_correct_path(two_datastore
 
     captured = {}
     monkeypatch.setattr(
-        actions, "start_guest", lambda datastore_path, name: captured.update(path=datastore_path)
+        actions,
+        "start_guest",
+        lambda datastore_path, name, **kwargs: captured.update(path=datastore_path),
     )
 
     token = make_token(["vm-operator"])
@@ -230,10 +231,6 @@ def test_create_vm_with_multiple_disks(datastore, monkeypatch, tmp_path_factory)
 
     monkeypatch.setattr(actions, "create_guest", fake_create_guest)
 
-    session = get_session_factory()()
-    disk_storage.add_disk_directory(session, str(other_dir))
-    session.close()
-
     token = make_token(["vm-operator"])
     resp = client.post(
         "/api/vms",
@@ -250,11 +247,34 @@ def test_create_vm_with_multiple_disks(datastore, monkeypatch, tmp_path_factory)
     ]
 
 
-def test_create_vm_rejects_unregistered_disk_directory(datastore):
+def test_create_vm_accepts_unregistered_disk_directory(datastore, monkeypatch, tmp_path_factory):
+    # The disk-directories registry (GET /api/disks/directories) is just a
+    # list of UI suggestions now, not an allowlist — any real directory on
+    # the host is accepted, registered or not.
+    captured = {}
+    other_dir = tmp_path_factory.mktemp("unregistered")
+
+    def fake_create_guest(datastore_path, name, **kwargs):
+        captured.update(kwargs)
+        _fake_create_on_disk(datastore_path, name, **kwargs)
+
+    monkeypatch.setattr(actions, "create_guest", fake_create_guest)
+
     token = make_token(["vm-operator"])
     resp = client.post(
         "/api/vms",
-        json={"name": "newvm", "disks": [{"size": "10G", "directory": "/not/registered"}]},
+        json={"name": "newvm", "disks": [{"size": "10G", "directory": str(other_dir)}]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert captured["disks"] == [{"size": "10G", "directory": str(other_dir)}]
+
+
+def test_create_vm_rejects_nonexistent_disk_directory(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms",
+        json={"name": "newvm", "disks": [{"size": "10G", "directory": "/no/such/directory"}]},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409
@@ -357,11 +377,23 @@ def test_add_disk(datastore):
     assert resp.json()["config"]["disk0_name"] == "disk0.img"
 
 
-def test_add_disk_rejects_unregistered_directory(datastore):
+def test_add_disk_accepts_unregistered_directory(datastore, tmp_path_factory):
+    other_dir = tmp_path_factory.mktemp("unregistered")
     token = make_token(["vm-operator"])
     resp = client.post(
         "/api/vms/web1/disks",
-        json={"size": "10G", "directory": "/not/registered"},
+        json={"size": "10G", "directory": str(other_dir)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_name"] == str(other_dir / "web1-disk0.img")
+
+
+def test_add_disk_rejects_nonexistent_directory(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks",
+        json={"size": "10G", "directory": "/no/such/directory"},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409
@@ -472,7 +504,32 @@ def test_attach_cdrom(datastore, tmp_path):
     )
     assert resp.status_code == 201
     assert resp.json()["config"]["disk0_type"] == "ahci-cd"
-    assert resp.json()["config"]["disk0_name"] == str(iso)
+
+
+def test_attach_cdrom_boot_first(datastore, tmp_path):
+    guest_dir = datastore / "web1"
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+    iso_dir = tmp_path / "isos"
+    iso_dir.mkdir()
+    iso = iso_dir / "netboot.iso"
+    iso.write_bytes(b"x")
+    session = get_session_factory()()
+    isos.add_iso_directory(session, str(iso_dir))
+    session.close()
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/cdrom",
+        json={"iso_path": str(iso), "boot_first": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    config = resp.json()["config"]
+    assert config["disk1_opts"] == "bootindex=0"
+    assert config["disk0_opts"] == "bootindex=1"
+    assert config["disk1_name"] == str(iso)
 
 
 def test_detach_disk_requires_operator_role(datastore):
@@ -545,7 +602,7 @@ def test_start_vm_requires_operator_role(datastore):
 
 
 def test_start_vm_with_operator_role(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "start_guest", lambda datastore_path, name: None)
+    monkeypatch.setattr(actions, "start_guest", lambda datastore_path, name, **kwargs: None)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/start", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
@@ -554,6 +611,30 @@ def test_start_vm_with_operator_role(datastore, monkeypatch):
     # (not the old bare {"name", "action"} dict), vnc included once running.
     assert resp.json()["name"] == "web1"
     assert "vnc" in resp.json()
+
+
+def test_start_vm_passes_wait_for_vnc(datastore, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        actions, "start_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+    )
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/start?wait_for_vnc=true", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 202
+    assert captured == {"wait_for_vnc": True}
+
+
+def test_start_vm_wait_for_vnc_defaults_false(datastore, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        actions, "start_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+    )
+    token = make_token(["vm-operator"])
+    resp = client.post("/api/vms/web1/start", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 202
+    assert captured == {"wait_for_vnc": False}
 
 
 def test_poweroff_vm_requires_operator_role(datastore):
@@ -593,7 +674,7 @@ def test_restart_vm_requires_operator_role(datastore):
 
 
 def test_restart_vm_with_operator_role(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "restart_guest", lambda datastore_path, name: None)
+    monkeypatch.setattr(actions, "restart_guest", lambda datastore_path, name, **kwargs: None)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/restart", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
@@ -607,13 +688,26 @@ def test_restart_vm_not_found(datastore):
 
 
 def test_restart_vm_maps_action_error_to_409(datastore, monkeypatch):
-    def boom(datastore_path, name):
+    def boom(datastore_path, name, **kwargs):
         raise actions.VmActionError("restart", name, "guest didn't power off within 30s")
 
     monkeypatch.setattr(actions, "restart_guest", boom)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/restart", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 409
+
+
+def test_restart_vm_passes_wait_for_vnc(datastore, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        actions, "restart_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+    )
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/restart?wait_for_vnc=true", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 202
+    assert captured == {"wait_for_vnc": True}
 
 
 def test_start_unknown_vm_404s_before_calling_vm_cli(datastore, monkeypatch):

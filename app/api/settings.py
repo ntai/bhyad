@@ -100,6 +100,5 @@ def restore_settings(
         vm_dirs=result.vm_dirs,
         autostart=result.autostart,
         iso_directories=result.iso_directories,
-        disk_directories=result.disk_directories,
         warnings=result.warnings,
     )

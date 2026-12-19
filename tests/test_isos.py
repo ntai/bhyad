@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from fastapi.testclient import TestClient
 
+from app import auth
+from app import config as config_module
+from app.api import isos as isos_module
 from app.db import get_session_factory
 from app.main import app
 from app.storage import isos
@@ -36,6 +41,42 @@ def test_add_iso_directory_is_idempotent(tmp_path, session):
     isos.add_iso_directory(session, str(tmp_path))
     isos.add_iso_directory(session, str(tmp_path))
     assert isos.list_iso_directories(session) == [str(tmp_path)]
+
+
+def test_get_pxe_isos_unconfigured_returns_empty_list():
+    token = make_token(["vm-viewer"])
+    resp = client.get("/api/isos/pxe-isos", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+def test_get_pxe_isos_returns_configured_values(monkeypatch):
+    fake_settings = dataclasses.replace(
+        auth._settings,
+        pxe_isos=[
+            config_module.PxeIsoConfig(
+                label="netboot.xyz (menu)",
+                url="https://boot.netboot.xyz/ipxe/netboot.xyz.iso",
+                filename="netboot.xyz.iso",
+            ),
+            config_module.PxeIsoConfig(
+                label="iPXE (plain PXE)", url="https://boot.ipxe.org/ipxe.iso", filename="ipxe.iso"
+            ),
+        ],
+    )
+    monkeypatch.setattr(isos_module, "get_settings", lambda: fake_settings)
+
+    token = make_token(["vm-viewer"])
+    resp = client.get("/api/isos/pxe-isos", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    assert resp.json() == [
+        {
+            "label": "netboot.xyz (menu)",
+            "url": "https://boot.netboot.xyz/ipxe/netboot.xyz.iso",
+            "filename": "netboot.xyz.iso",
+        },
+        {"label": "iPXE (plain PXE)", "url": "https://boot.ipxe.org/ipxe.iso", "filename": "ipxe.iso"},
+    ]
 
 
 def test_remove_iso_directory(tmp_path, session):

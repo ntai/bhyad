@@ -37,3 +37,18 @@ keycloak:
 #   # auth_username: "<optional>"
 #   # auth_password: "<optional>"
 #   # starttls: false
+
+# pxe_isos: optional — known-working netboot ISOs. For each entry, the
+# Storage page offers a "Download <label>" button (enabled only while
+# that filename isn't already in the ISO library) for one-click
+# PXE-via-CD-ROM boot-priority setups (see "Attach ISO" > "boot first"
+# on a VM). netboot.xyz hosts its own menu over HTTPS; plain iPXE just
+# does normal DHCP/PXE against whatever's already on the local network
+# (e.g. an existing TFTP/DHCP-based imaging setup).
+# pxe_isos:
+#   - label: "netboot.xyz (menu)"
+#     url: "https://boot.netboot.xyz/ipxe/netboot.xyz.iso"
+#     filename: "netboot.xyz.iso"
+#   - label: "iPXE (plain PXE)"
+#     url: "https://boot.ipxe.org/ipxe.iso"
+#     filename: "ipxe.iso"

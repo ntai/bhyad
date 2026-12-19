@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import host
@@ -209,3 +210,153 @@ def test_resolve_stable_path_prefers_diskid_alias(monkeypatch):
 def test_resolve_stable_path_falls_back_to_bare_device(monkeypatch):
     monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
     assert host.resolve_stable_path("nda0") == "/dev/nda0"
+
+
+_ZFS_LIST_OUTPUT = (
+    "zroot\t/zroot\n"
+    "zroot/ROOT\tnone\n"
+    "zroot/ROOT/default\t/\n"
+    "zroot/home/ntai\t/home/ntai\n"
+    "zroot/var/log\t/var/log\n"
+    "zfssd1\t/zfssd1\n"
+    "zfssd1/vms\t/zfssd1/vms\n"
+    "zfssd1/pg_data\t/var/db/postgres/data\n"
+    "backup1\t/backup1\n"
+)
+
+
+def test_list_zfs_datasets_filters_system_pool_and_paths(monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted(_ZFS_LIST_OUTPUT))
+
+    datasets = host.list_zfs_datasets()
+
+    assert [d.name for d in datasets] == ["zfssd1", "zfssd1/vms", "backup1"]
+    assert next(d for d in datasets if d.name == "zfssd1/vms").mountpoint == "/zfssd1/vms"
+
+
+def test_list_zfs_datasets_empty_on_command_failure(monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted("", returncode=1))
+
+    assert host.list_zfs_datasets() == []
+
+
+def test_get_zfs_datasets(monkeypatch):
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted(_ZFS_LIST_OUTPUT))
+    token = make_token(["vm-viewer"])
+    resp = client.get("/api/host/zfs-datasets", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    assert [d["name"] for d in resp.json()] == ["zfssd1", "zfssd1/vms", "backup1"]
+
+
+def test_list_directory_entries_lists_subdirectories_only(tmp_path):
+    (tmp_path / "sub1").mkdir()
+    (tmp_path / "sub2").mkdir()
+    (tmp_path / "afile.txt").write_text("x")
+
+    listing = host.list_directory_entries(str(tmp_path))
+
+    assert listing.path == str(tmp_path)
+    assert [e.name for e in listing.entries] == ["sub1", "sub2"]
+    assert listing.entries[0].path == str(tmp_path / "sub1")
+
+
+def test_list_directory_entries_defaults_to_root():
+    listing = host.list_directory_entries(None)
+    assert listing.path == "/"
+
+
+def test_list_directory_entries_rejects_relative_path():
+    with pytest.raises(host.BrowseError, match="absolute"):
+        host.list_directory_entries("relative/path")
+
+
+def test_list_directory_entries_rejects_nonexistent_path(tmp_path):
+    with pytest.raises(host.BrowseError):
+        host.list_directory_entries(str(tmp_path / "nope"))
+
+
+def test_list_directory_entries_rejects_file_path(tmp_path):
+    f = tmp_path / "afile.txt"
+    f.write_text("x")
+    with pytest.raises(host.BrowseError, match="not a directory"):
+        host.list_directory_entries(str(f))
+
+
+def test_api_browse_requires_operator(tmp_path):
+    token = make_token(["vm-viewer"])
+    resp = client.get(
+        "/api/host/browse", params={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
+
+
+def test_api_browse_lists_subdirectories(tmp_path):
+    (tmp_path / "sub").mkdir()
+    token = make_token(["vm-operator"])
+    resp = client.get(
+        "/api/host/browse", params={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["path"] == str(tmp_path)
+    assert body["parent"] == str(tmp_path.parent)
+    assert [e["name"] for e in body["entries"]] == ["sub"]
+
+
+def test_api_browse_rejects_bad_path():
+    token = make_token(["vm-operator"])
+    resp = client.get(
+        "/api/host/browse",
+        params={"path": "/no/such/directory"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 400
+
+
+def test_create_directory_makes_subdirectory(tmp_path):
+    entry = host.create_directory(str(tmp_path), "newdir")
+    assert entry.name == "newdir"
+    assert entry.path == str(tmp_path / "newdir")
+    assert (tmp_path / "newdir").is_dir()
+
+
+def test_create_directory_rejects_existing_name(tmp_path):
+    (tmp_path / "existing").mkdir()
+    with pytest.raises(host.BrowseError, match="already exists"):
+        host.create_directory(str(tmp_path), "existing")
+
+
+def test_create_directory_rejects_nonexistent_parent(tmp_path):
+    with pytest.raises(host.BrowseError):
+        host.create_directory(str(tmp_path / "nope"), "newdir")
+
+
+def test_create_directory_rejects_path_separators_in_name(tmp_path):
+    with pytest.raises(host.BrowseError, match="not a valid directory name"):
+        host.create_directory(str(tmp_path), "a/b")
+
+
+def test_api_make_directory_requires_operator(tmp_path):
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/host/browse",
+        json={"parent": str(tmp_path), "name": "newdir"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_api_make_directory_creates_and_lists(tmp_path):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/host/browse",
+        json={"parent": str(tmp_path), "name": "newdir"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert resp.json() == {"name": "newdir", "path": str(tmp_path / "newdir")}
+
+    resp = client.get(
+        "/api/host/browse", params={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert [e["name"] for e in resp.json()["entries"]] == ["newdir"]

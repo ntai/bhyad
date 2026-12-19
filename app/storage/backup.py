@@ -8,7 +8,6 @@ from ruamel.yaml.comments import CommentedMap
 from sqlalchemy.orm import Session
 
 from ..config import resolve_datastore_path
-from . import disks as disks_storage
 from . import isos as isos_storage
 from . import settings as settings_storage
 
@@ -28,17 +27,19 @@ class BackupError(RuntimeError):
 
 def build_backup(session: Session) -> CommentedMap:
     """The database-resident half of bhyad's config — vm_dirs/autostart
-    plus the ISO/disk directory lists. Per-VM settings (cpu, memory,
-    disks, networking) deliberately aren't included: those already live
-    in each guest's own vm-bhyve-compatible .conf file on disk, which is
-    its own backup unit (e.g. `zfs snapshot`)."""
+    plus the ISO directory list. Per-VM settings (cpu, memory, disks,
+    networking) deliberately aren't included: those already live in each
+    guest's own vm-bhyve-compatible .conf file on disk, which is its own
+    backup unit (e.g. `zfs snapshot`). There's no disk-directory list
+    here — VM disks can be created at any host path now, picked via a
+    file-chooser dialog rather than a pre-registered list (see
+    app/host.py's list_directory_entries)."""
     data = CommentedMap(
         {
             "bhyad_backup_version": BACKUP_VERSION,
             "vm_dirs": settings_storage.get_vm_dirs(session),
             "autostart": settings_storage.get_autostart_names(session),
             "iso_directories": isos_storage.list_iso_directories(session),
-            "disk_directories": disks_storage.list_disk_directories(session),
         }
     )
     data.yaml_set_start_comment(
@@ -60,7 +61,6 @@ class RestoreResult:
     vm_dirs: list[str]
     autostart: list[str]
     iso_directories: list[str]
-    disk_directories: list[str]
     warnings: list[str] = field(default_factory=list)
 
 
@@ -136,24 +136,9 @@ def restore_yaml(session: Session, text: str) -> RestoreResult:
         warnings=warnings,
     )
 
-    disk_directories = data.get("disk_directories") or []
-    if not isinstance(disk_directories, list) or not all(isinstance(p, str) for p in disk_directories):
-        raise BackupError("disk_directories must be a list of paths")
-    _replace_directories(
-        session,
-        list(disk_directories),
-        list_fn=disks_storage.list_disk_directories,
-        add_fn=disks_storage.add_disk_directory,
-        remove_fn=disks_storage.remove_disk_directory,
-        error_cls=disks_storage.DiskStorageError,
-        label="Disk directory",
-        warnings=warnings,
-    )
-
     return RestoreResult(
         vm_dirs=settings_storage.get_vm_dirs(session),
         autostart=settings_storage.get_autostart_names(session),
         iso_directories=isos_storage.list_iso_directories(session),
-        disk_directories=disks_storage.list_disk_directories(session),
         warnings=warnings,
     )

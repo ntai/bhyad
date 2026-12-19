@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -83,7 +84,9 @@ class VmDetail(VmSummary):
 class DiskSpec(BaseModel):
     size: str = "20G"
     # None = inside the guest's own directory (the datastore); otherwise
-    # one of the registered disk storage directories (GET /api/disks/directories).
+    # any absolute, existing directory on the host, picked via the
+    # GET /api/host/browse file-chooser dialog or typed directly — no
+    # pre-registered allowlist.
     directory: str | None = None
 
 
@@ -124,12 +127,15 @@ class DiskCreate(BaseModel):
     directory: str | None = None
 
 
-class DiskDirectoryRequest(BaseModel):
-    path: str
-
-
 class CdromAttach(BaseModel):
     iso_path: str
+    boot_first: bool = False
+
+
+class PxeIsoOut(BaseModel):
+    label: str
+    url: str
+    filename: str
 
 
 class DiskAttach(BaseModel):
@@ -298,6 +304,11 @@ class DatastoreUsageOut(BaseModel):
     free_bytes: int
 
 
+class ZfsDatasetOut(BaseModel):
+    name: str
+    mountpoint: str
+
+
 class HostInfoOut(BaseModel):
     hostname: str
     os: str
@@ -359,5 +370,29 @@ class RestoreResultOut(BaseModel):
     vm_dirs: list[str]
     autostart: list[str]
     iso_directories: list[str]
-    disk_directories: list[str]
     warnings: list[str]
+
+
+class DirectoryEntryOut(BaseModel):
+    name: str
+    path: str
+
+
+class DirectoryListingOut(BaseModel):
+    path: str
+    parent: str | None
+    entries: list[DirectoryEntryOut]
+
+    @classmethod
+    def from_listing(cls, listing) -> DirectoryListingOut:
+        parent = str(Path(listing.path).parent)
+        return cls(
+            path=listing.path,
+            parent=None if parent == listing.path else parent,
+            entries=[DirectoryEntryOut(name=e.name, path=e.path) for e in listing.entries],
+        )
+
+
+class CreateDirectoryRequest(BaseModel):
+    parent: str
+    name: str

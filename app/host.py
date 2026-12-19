@@ -253,6 +253,125 @@ class HostInfo:
     disks: list[PhysicalDisk]
 
 
+_SYSTEM_MOUNTPOINT_PREFIXES = (
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/libexec",
+    "/proc", "/rescue", "/root", "/sbin", "/sys", "/tmp", "/usr", "/var",
+)
+# The FreeBSD installer's conventional name for the root/boot-environment
+# pool. Every dataset *under* it already gets filtered out by the mount-
+# point prefixes above (its boot environments mount at "/", the rest
+# under /usr, /var, /home, /tmp, ...) — only the pool's own top-level
+# mountpoint (e.g. "/zroot") needs this explicit name-based exclusion.
+_SYSTEM_POOL_NAMES = {"zroot"}
+
+
+@dataclass(frozen=True)
+class ZfsDataset:
+    name: str
+    mountpoint: str
+
+
+class BrowseError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class DirectoryEntry:
+    name: str
+    path: str
+
+
+@dataclass(frozen=True)
+class DirectoryListing:
+    path: str
+    entries: list[DirectoryEntry]
+
+
+def list_directory_entries(path: str | None) -> DirectoryListing:
+    """Subdirectories of `path` (default "/") for a server-side directory
+    picker — e.g. choosing where to put a new VM disk image, replacing the
+    old "register a directory first" model with an actual file-chooser UI.
+    Only ever lists directories, never regular files, and silently skips
+    any entry os.scandir/stat can't read (permission-denied, a broken
+    symlink, ...) rather than failing the whole listing over one bad
+    entry."""
+    base = Path(path) if path else Path("/")
+    if not base.is_absolute():
+        raise BrowseError(f"{path!r} is not an absolute path")
+    try:
+        resolved = base.resolve(strict=True)
+    except OSError as exc:
+        raise BrowseError(str(exc)) from exc
+    if not resolved.is_dir():
+        raise BrowseError(f"{resolved} is not a directory")
+
+    entries: list[DirectoryEntry] = []
+    try:
+        with os.scandir(resolved) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir(follow_symlinks=True):
+                        entries.append(DirectoryEntry(name=entry.name, path=str(resolved / entry.name)))
+                except OSError:
+                    continue
+    except OSError as exc:
+        raise BrowseError(str(exc)) from exc
+
+    entries.sort(key=lambda e: e.name.lower())
+    return DirectoryListing(path=str(resolved), entries=entries)
+
+
+def create_directory(parent: str, name: str) -> DirectoryEntry:
+    """Makes a new subdirectory inside `parent` for the directory-picker's
+    "New folder" action — e.g. carving out a dedicated place for a VM's
+    disks before the VM itself exists. `name` must be a single path
+    segment (no "/", no ".."), same restriction a native file-chooser's
+    New Folder dialog would enforce."""
+    if not name or name in (".", "..") or "/" in name:
+        raise BrowseError(f"{name!r} is not a valid directory name")
+    base = Path(parent)
+    if not base.is_absolute():
+        raise BrowseError(f"{parent!r} is not an absolute path")
+    try:
+        resolved = base.resolve(strict=True)
+    except OSError as exc:
+        raise BrowseError(str(exc)) from exc
+    if not resolved.is_dir():
+        raise BrowseError(f"{resolved} is not a directory")
+
+    target = resolved / name
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise BrowseError(f"{target} already exists") from None
+    except OSError as exc:
+        raise BrowseError(str(exc)) from exc
+    return DirectoryEntry(name=name, path=str(target))
+
+
+def list_zfs_datasets() -> list[ZfsDataset]:
+    """Candidate ZFS datasets for a new VM datastore, disk directory, or
+    ISO directory — filters out the system/boot pool and anything
+    mounted under a standard FreeBSD system directory, so e.g. a
+    database's own dataset or a boot environment never shows up as
+    something to pick."""
+    result = subprocess.run(
+        ["zfs", "list", "-H", "-o", "name,mountpoint"], capture_output=True, text=True, timeout=10
+    )
+    if result.returncode != 0:
+        return []
+
+    datasets: list[ZfsDataset] = []
+    for line in result.stdout.splitlines():
+        name, _, mountpoint = line.partition("\t")
+        if not name or name in _SYSTEM_POOL_NAMES or mountpoint in ("none", "-", "/"):
+            continue
+        if any(mountpoint == p or mountpoint.startswith(f"{p}/") for p in _SYSTEM_MOUNTPOINT_PREFIXES):
+            continue
+        datasets.append(ZfsDataset(name=name, mountpoint=mountpoint))
+    return datasets
+
+
 def get_host_info(datastore_paths: list[Path]) -> HostInfo:
     uname = os.uname()
     boot_time = _boot_time()

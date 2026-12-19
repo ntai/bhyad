@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { List } from "@refinedev/antd";
-import { Alert, Button, Space, Typography } from "antd";
+import { App as AntdApp, Alert, Button, Input, Space, Typography } from "antd";
 import {
   CloudDownloadOutlined,
   CloudUploadOutlined,
@@ -13,6 +13,7 @@ import { Link } from "react-router";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
 import { canOperate } from "../../providers/auth";
 import { KEYCLOAK_ACCOUNT_URL } from "../../providers/constants";
+import { DEFAULT_VNC_SCHEME, getVncScheme, setVncScheme } from "../../utils/vnc";
 
 export function SettingsPage() {
   const operator = canOperate();
@@ -20,6 +21,8 @@ export function SettingsPage() {
   const { importSettings, exportSettings, backup, restore } = useSettingsMutations();
   const [restoreWarnings, setRestoreWarnings] = useState<string[]>();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { message } = AntdApp.useApp();
+  const [vncScheme, setVncSchemeInput] = useState(() => getVncScheme());
 
   return (
     <List title="Settings">
@@ -49,9 +52,36 @@ export function SettingsPage() {
         vm_dir and the boot-time autostart list — the same two settings vm-bhyve itself keeps in{" "}
         <code>/etc/rc.conf</code> — live in bhyad's own database instead, so it can run as its own
         daemon without editing rc.conf on every change. Manage the datastore list on the{" "}
-        <Link to="/isos">Storage</Link> page; toggle autostart per VM right on the{" "}
+        <Link to="/storage">Storage</Link> page; toggle autostart per VM right on the{" "}
         <Link to="/vms">VMs</Link> list.
       </Typography.Paragraph>
+
+      <Typography.Title level={5} style={{ marginTop: 32 }}>
+        VNC client
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">
+        The URL scheme used for "Open VNC" links (e.g. when starting a VM). Defaults to{" "}
+        <code>vnc:</code>, which macOS hands to Screen Sharing — if that doesn't work well for
+        you, point this at a custom scheme registered by a small wrapper app that launches
+        TigerVNC Viewer instead (see <code>deploy/macos/README.md</code> in the bhyad repo).
+        This is a per-browser preference, stored only on this device.
+      </Typography.Paragraph>
+      <Space>
+        <Input
+          value={vncScheme}
+          onChange={(e) => setVncSchemeInput(e.target.value)}
+          placeholder={DEFAULT_VNC_SCHEME}
+          style={{ width: 200 }}
+        />
+        <Button
+          onClick={() => {
+            setVncScheme(vncScheme.trim());
+            message.success("Saved");
+          }}
+        >
+          Save
+        </Button>
+      </Space>
 
       {operator && (
         <>
@@ -112,10 +142,10 @@ export function SettingsPage() {
             />
           </Space>
           <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-            This is just vm_dir, the autostart list, and the ISO/disk directory lists — a
-            human-readable snapshot of this page, not a database dump. Per-VM settings (CPU, memory,
-            disks, networking) aren't included — those already live in each guest's own `.conf` file
-            on disk.
+            This is just vm_dir, the autostart list, and the ISO directory list — a human-readable
+            snapshot of this page, not a database dump. Per-VM settings (CPU, memory, disks,
+            networking) aren't included — those already live in each guest's own `.conf` file on
+            disk.
           </Typography.Paragraph>
           {restoreWarnings !== undefined &&
             (restoreWarnings.length > 0 ? (

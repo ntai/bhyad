@@ -100,6 +100,7 @@ def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
     assert settings.keycloak_admin_username is None
     assert settings.keycloak_admin_password is None
     assert settings.smtp is None
+    assert settings.pxe_isos == []
 
 
 def test_get_settings_reads_keycloak_admin_and_smtp(isolated_config):
@@ -143,3 +144,36 @@ def test_get_settings_reads_full_config(isolated_config):
     assert settings.role_viewer == "custom-viewer"
     assert settings.role_operator == "custom-operator"
     assert settings.cors_origins == ["https://example.com"]
+
+
+def test_get_settings_reads_pxe_isos(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "pxe_isos:\n"
+        "  - label: netboot.xyz (menu)\n"
+        "    url: https://boot.netboot.xyz/ipxe/netboot.xyz.iso\n"
+        "    filename: netboot.xyz.iso\n"
+        "  - label: iPXE (plain PXE)\n"
+        "    url: https://boot.ipxe.org/ipxe.iso\n"
+        "    filename: ipxe.iso\n"
+    )
+    settings = config.get_settings()
+    assert [p.label for p in settings.pxe_isos] == ["netboot.xyz (menu)", "iPXE (plain PXE)"]
+    assert settings.pxe_isos[0].url == "https://boot.netboot.xyz/ipxe/netboot.xyz.iso"
+    assert settings.pxe_isos[0].filename == "netboot.xyz.iso"
+    assert settings.pxe_isos[1].url == "https://boot.ipxe.org/ipxe.iso"
+    assert settings.pxe_isos[1].filename == "ipxe.iso"
+
+
+def test_get_settings_skips_malformed_pxe_iso_entries(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "pxe_isos:\n"
+        "  - label: missing filename\n"
+        "    url: https://example.com/no-filename.iso\n"
+        "  - label: good\n"
+        "    url: https://boot.ipxe.org/ipxe.iso\n"
+        "    filename: ipxe.iso\n"
+    )
+    settings = config.get_settings()
+    assert [p.label for p in settings.pxe_isos] == ["good"]
