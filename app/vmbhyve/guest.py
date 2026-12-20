@@ -152,6 +152,16 @@ def guest_process_state(pid: int, name: str) -> str:
     if result.returncode != 0:
         return "gone"
     command = result.stdout.strip()
+    # FreeBSD's ps appends " (realname)" whenever a process's displayed
+    # title (set via setproctitle — here "bhyve: <name>") differs from
+    # its actual executable's basename, e.g. "bhyve: immich (bhyve)" —
+    # cosmetic, not part of the real stored title pgrep itself matches
+    # against. Confirmed empirically this broke exact-equality matching
+    # here for every genuinely-running (renamed) guest. Stripping it is
+    # always safe: guest names can never contain " (" (is_valid_name only
+    # allows [A-Za-z0-9_.-]), so this can't misfire on a legitimate name.
+    if command.endswith(")") and " (" in command:
+        command = command[: command.rindex(" (")]
     if command == f"bhyve: {name}":
         return "running"
     parts = command.split()

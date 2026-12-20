@@ -34,7 +34,7 @@ def test_is_running_true_when_vmm_exists_and_process_alive(monkeypatch):
         if argv[0] == "pgrep":
             return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
         if argv[1] == "-p":  # ps -p <pid> -o command=
-            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1 (bhyve)\n"})()
         return type("R", (), {"returncode": 0, "stdout": "S\n"})()  # ps -o state= -p <pid>
 
     monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
@@ -64,12 +64,39 @@ def test_is_running_true_when_process_stuck_mid_device_init(monkeypatch):
 
 
 def test_guest_process_state_running_when_renamed(monkeypatch):
+    # The plain renamed form with no "ps" cosmetic suffix — not what this
+    # host's FreeBSD ps actually produces (see the suffixed variant
+    # below), but worth keeping covered in case that ever varies.
     monkeypatch.setattr(
         guest_module.subprocess,
         "run",
         lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})(),
     )
     assert guest_module.guest_process_state(1234, "web1") == "running"
+
+
+def test_guest_process_state_running_when_renamed_with_freebsd_ps_suffix(monkeypatch):
+    # Confirmed empirically on this host: FreeBSD's ps appends
+    # " (realname)" whenever a process's displayed title (set via
+    # setproctitle — here "bhyve: <name>") differs from its actual
+    # executable's basename, e.g. "bhyve: immich (bhyve)" rather than the
+    # bare "bhyve: immich" — a real, currently-running VM was wrongly
+    # reported as not running until this was handled.
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve: web1 (bhyve)\n"})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "running"
+
+
+def test_guest_process_state_gone_when_renamed_suffix_belongs_to_different_guest(monkeypatch):
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve: web2 (bhyve)\n"})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "gone"
 
 
 def test_guest_process_state_stuck_when_still_launch_argv(monkeypatch):
@@ -220,7 +247,7 @@ def test_is_running_false_and_reaps_zombie_process(monkeypatch):
         if argv[0] == "pgrep":
             return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
         if argv[1] == "-p":
-            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1 (bhyve)\n"})()
         assert argv[:3] == ["ps", "-o", "state="]
         return type("R", (), {"returncode": 0, "stdout": "Z\n"})()
 
@@ -239,7 +266,7 @@ def test_is_running_true_when_process_alive_not_zombie(monkeypatch):
         if argv[0] == "pgrep":
             return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
         if argv[1] == "-p":
-            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1 (bhyve)\n"})()
         return type("R", (), {"returncode": 0, "stdout": "S\n"})()
 
     monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
