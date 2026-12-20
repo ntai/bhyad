@@ -2,7 +2,7 @@
 # Usage: bhyad-vnc-connect.sh <host> <port>
 #
 # Runs forever (Ctrl-C to stop): waits for <host>:<port> to start
-# accepting TCP connections, launches TigerVNC Viewer pointed at it, then
+# accepting TCP connections, launches TigerVNC pointed at it, then
 # waits for the port to go down again before re-arming — so one
 # long-running invocation picks up every subsequent VM start/restart,
 # not just the first one, without popping a new viewer window every
@@ -15,7 +15,7 @@
 # no clicking required.
 #
 # No custom URL scheme or wrapper app needed — "open -a" launches
-# TigerVNC Viewer.app directly with the target pre-filled in, same as
+# TigerVNC.app directly with the target pre-filled in, same as
 # double-clicking it and typing the address yourself.
 
 set -eu
@@ -33,8 +33,8 @@ while true; do
         sleep 1
     done
 
-    echo "bhyad-vnc-connect: $host:$port is up, launching TigerVNC Viewer"
-    open -a "TigerVNC Viewer" --args "${host}::${port}"
+    echo "bhyad-vnc-connect: $host:$port is up, launching TigerVNC"
+    open -a "TigerVNC" --args "${host}::${port}"
 
     # Hold off re-arming until this VM has actually gone away — otherwise
     # we'd launch a new viewer window on every poll while it's still just
