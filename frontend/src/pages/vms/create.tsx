@@ -25,9 +25,16 @@ export function VmCreatePage() {
   const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
 
   const vmDirs = settings?.vm_dirs ?? [];
+  // settings.vm_dirs are vm-bhyve datastore specs (e.g. "zfs:zfssd1/vms"),
+  // not filesystem paths — the directory-picker and "VM directory" display
+  // need the actual mounted path instead, which /api/host's datastores
+  // reports in this same order (both read the same underlying spec list
+  // server-side; see app/config.py's get_settings).
+  const vmDirPaths = vmDirs.map((spec, i) => host?.datastores[i]?.path ?? spec);
   const nameValue = Form.useWatch("name", formProps.form);
   const datastoreValue = Form.useWatch("datastore", formProps.form);
-  const vmDir = datastoreValue ?? vmDirs[0];
+  // The Select's value is already a resolved path (see its options below).
+  const vmDir = datastoreValue ?? vmDirPaths[0];
   const vmConfigDir = vmDir ? `${vmDir}/${nameValue || "<name>"}` : undefined;
   const directoryPlaceholder = vmDir ? `in VM directory (${vmDir})` : "in VM directory";
   const cpuOptions = Array.from({ length: host?.cpu_count ?? 0 }, (_, i) => {
@@ -96,7 +103,10 @@ export function VmCreatePage() {
             name="datastore"
             tooltip="Where this guest itself lives — manage the list under Settings."
           >
-            <Select placeholder={`default (${vmDirs[0]})`} options={vmDirs.map((d) => ({ value: d, label: d }))} />
+            <Select
+              placeholder={`default (${vmDirs[0]})`}
+              options={vmDirs.map((spec, i) => ({ value: vmDirPaths[i], label: spec }))}
+            />
           </Form.Item>
         )}
 

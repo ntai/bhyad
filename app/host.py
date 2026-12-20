@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import resolve_datastore_path
+
 
 def _sysctl_int(name: str) -> int | None:
     result = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=5)
@@ -287,6 +289,23 @@ class DirectoryListing:
     entries: list[DirectoryEntry]
 
 
+def _resolve_browsable_path(path: str) -> Path:
+    """A directory-picker's starting point can be a plain absolute path or
+    a vm-bhyve datastore spec ("zfs:pool/vm", same format settings.vm_dirs
+    stores) — e.g. a new VM's default disk location, which starts out as
+    whichever datastore was picked. Resolves the latter to its real
+    mountpoint; passes the former through unchanged."""
+    if path.startswith("zfs:"):
+        resolved = resolve_datastore_path(path)
+        if resolved is None:
+            raise BrowseError(f"{path!r} does not resolve to a mounted dataset")
+        return resolved
+    base = Path(path)
+    if not base.is_absolute():
+        raise BrowseError(f"{path!r} is not an absolute path")
+    return base
+
+
 def list_directory_entries(path: str | None) -> DirectoryListing:
     """Subdirectories of `path` (default "/") for a server-side directory
     picker — e.g. choosing where to put a new VM disk image, replacing the
@@ -295,9 +314,7 @@ def list_directory_entries(path: str | None) -> DirectoryListing:
     any entry os.scandir/stat can't read (permission-denied, a broken
     symlink, ...) rather than failing the whole listing over one bad
     entry."""
-    base = Path(path) if path else Path("/")
-    if not base.is_absolute():
-        raise BrowseError(f"{path!r} is not an absolute path")
+    base = _resolve_browsable_path(path) if path else Path("/")
     try:
         resolved = base.resolve(strict=True)
     except OSError as exc:
@@ -329,9 +346,7 @@ def create_directory(parent: str, name: str) -> DirectoryEntry:
     New Folder dialog would enforce."""
     if not name or name in (".", "..") or "/" in name:
         raise BrowseError(f"{name!r} is not a valid directory name")
-    base = Path(parent)
-    if not base.is_absolute():
-        raise BrowseError(f"{parent!r} is not an absolute path")
+    base = _resolve_browsable_path(parent)
     try:
         resolved = base.resolve(strict=True)
     except OSError as exc:

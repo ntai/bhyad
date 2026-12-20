@@ -270,6 +270,26 @@ def test_list_directory_entries_rejects_relative_path():
         host.list_directory_entries("relative/path")
 
 
+def test_list_directory_entries_resolves_zfs_datastore_spec(tmp_path, monkeypatch):
+    # settings.vm_dirs stores vm-bhyve datastore specs like "zfs:pool/vm",
+    # not filesystem paths — the directory-picker opens straight to one of
+    # these (e.g. a new VM's default disk location), so browsing must
+    # resolve it first rather than rejecting it as "not absolute".
+    (tmp_path / "sub").mkdir()
+    monkeypatch.setattr(host, "resolve_datastore_path", lambda spec: tmp_path)
+
+    listing = host.list_directory_entries("zfs:zfssd1/vms")
+
+    assert listing.path == str(tmp_path)
+    assert [e.name for e in listing.entries] == ["sub"]
+
+
+def test_list_directory_entries_rejects_unresolvable_zfs_spec(monkeypatch):
+    monkeypatch.setattr(host, "resolve_datastore_path", lambda spec: None)
+    with pytest.raises(host.BrowseError, match="does not resolve"):
+        host.list_directory_entries("zfs:no/such/dataset")
+
+
 def test_list_directory_entries_rejects_nonexistent_path(tmp_path):
     with pytest.raises(host.BrowseError):
         host.list_directory_entries(str(tmp_path / "nope"))
@@ -329,6 +349,15 @@ def test_create_directory_rejects_existing_name(tmp_path):
 def test_create_directory_rejects_nonexistent_parent(tmp_path):
     with pytest.raises(host.BrowseError):
         host.create_directory(str(tmp_path / "nope"), "newdir")
+
+
+def test_create_directory_resolves_zfs_datastore_spec(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "resolve_datastore_path", lambda spec: tmp_path)
+
+    entry = host.create_directory("zfs:zfssd1/vms", "newdir")
+
+    assert entry.path == str(tmp_path / "newdir")
+    assert (tmp_path / "newdir").is_dir()
 
 
 def test_create_directory_rejects_path_separators_in_name(tmp_path):
