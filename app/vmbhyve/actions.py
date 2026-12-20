@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import bhyve, netconf
-from .guest import is_valid_name
+from .guest import guest_process_state, is_valid_name
 from .parser import parse_conf, remove_conf_value, write_conf_value
 
 _PIDFILE = "bhyad.pid"
@@ -403,16 +403,6 @@ def _vmm_exists(name: str) -> bool:
     return Path(f"/dev/vmm/{name}").exists()
 
 
-def _process_matches(pid: int, name: str) -> bool:
-    try:
-        result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5
-        )
-    except FileNotFoundError:
-        return False
-    return result.returncode == 0 and result.stdout.strip() == f"bhyve: {name}"
-
-
 def _read_pid(guest_dir: Path) -> int | None:
     try:
         return int((guest_dir / _PIDFILE).read_text().strip())
@@ -431,6 +421,32 @@ def _unlink(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+_STUCK_KILL_TIMEOUT_SECONDS = 5
+_STUCK_KILL_POLL_SECONDS = 0.1
+
+
+def _reclaim_stuck_process(pid: int, name: str) -> None:
+    """Force-kill a guest's bhyve process that's still stuck mid device-
+    init (see guest.guest_process_state) and wait for it to actually be
+    gone. Safe to do unconditionally: "stuck" means not a single guest
+    instruction has run yet, so there's nothing to lose. Necessary too —
+    leaving it alive and proceeding straight to destroy_tap below would
+    hang the whole request inside the kernel's tun_destroy(), confirmed
+    empirically to block there until every fd on the tap closes, which
+    never happens while this process still holds it open."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + _STUCK_KILL_TIMEOUT_SECONDS
+    while guest_process_state(pid, name) != "gone":
+        if time.monotonic() >= deadline:
+            raise VmActionError(
+                "start", name, f"stale process {pid} did not terminate — try again, or reboot the host"
+            )
+        time.sleep(_STUCK_KILL_POLL_SECONDS)
+
+
 def _ensure_stopped(name: str, guest_dir: Path) -> None:
     """Raise if the guest is genuinely running; otherwise tidy up anything
     left behind by a previous stop (taps, lock/console files, a lingering
@@ -442,11 +458,15 @@ def _ensure_stopped(name: str, guest_dir: Path) -> None:
     start instead.
     """
     pid = _read_pid(guest_dir)
-    pid_alive = pid is not None and _process_matches(pid, name)
+    state = guest_process_state(pid, name) if pid is not None else "gone"
     vmm_exists = _vmm_exists(name)
 
-    if pid_alive and vmm_exists:
+    if state == "running" and vmm_exists:
         raise VmActionError("start", name, "already running")
+
+    if state == "stuck":
+        assert pid is not None
+        _reclaim_stuck_process(pid, name)
 
     if vmm_exists:
         subprocess.run(["bhyvectl", "--destroy", f"--vm={name}"], capture_output=True, timeout=10)
@@ -552,15 +572,19 @@ def _tail_log(log_path: Path, max_bytes: int = 2000) -> str:
 
 def _find_live_pid(guest_dir: Path, name: str) -> int | None:
     """The pidfile's pid if it's still actually this guest's bhyve
-    process, falling back to a pgrep-by-name scan (same as vm-bhyve
-    itself does) when the pidfile is stale — e.g. after a crash that left
-    the old pid reused by something else, or no pidfile at all."""
+    process (running or stuck mid device-init — see
+    guest.guest_process_state), falling back to a pgrep-by-name scan
+    (same as vm-bhyve itself does) when the pidfile is stale — e.g. after
+    a crash that left the old pid reused by something else, or no
+    pidfile at all."""
     pid = _read_pid(guest_dir)
-    if pid is not None and _process_matches(pid, name):
+    if pid is not None and guest_process_state(pid, name) != "gone":
         return pid
-    result = subprocess.run(["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5)
-    lines = result.stdout.strip().splitlines()
-    return int(lines[0]) if lines else None
+    result = subprocess.run(["pgrep", "-f", "^bhyve"], capture_output=True, text=True, timeout=5)
+    for candidate in result.stdout.split():
+        if guest_process_state(int(candidate), name) != "gone":
+            return int(candidate)
+    return None
 
 
 def stop_guest(datastore_path: Path, name: str) -> None:
@@ -574,6 +598,16 @@ def stop_guest(datastore_path: Path, name: str) -> None:
     pid = _find_live_pid(guest_dir, name)
     if pid is None:
         raise VmActionError("stop", name, "unable to locate bhyve process")
+
+    if guest_process_state(pid, name) == "stuck":
+        # Never got past its own device-init (e.g. blocked waiting on a
+        # VNC client that never connected) — no guest OS is actually
+        # running to ask nicely via ACPI, so just end it directly, and
+        # clean up its vmm device right away rather than leaving that
+        # for the next start to lazily discover.
+        _reclaim_stuck_process(pid, name)
+        subprocess.run(["bhyvectl", f"--vm={name}", "--destroy"], capture_output=True, timeout=10)
+        return
 
     # SIGTERM to bhyve maps to an ACPI power button press, letting the guest
     # OS shut down cleanly; vm-bhyve itself sends it twice a second apart.
@@ -607,7 +641,17 @@ def force_poweroff(datastore_path: Path, name: str) -> None:
         raise VmActionError("poweroff", name, "not running")
 
     guest_dir = datastore_path / name
-    if _find_live_pid(guest_dir, name) is None:
+    pid = _find_live_pid(guest_dir, name)
+    if pid is None:
+        subprocess.run(["bhyvectl", f"--vm={name}", "--destroy"], capture_output=True, timeout=10)
+        return
+
+    if guest_process_state(pid, name) == "stuck":
+        # --force-poweroff works through the vmm device's vcpu-run loop,
+        # which this process has never even reached yet (see
+        # guest.guest_process_state) — it wouldn't do anything. End it
+        # directly instead, same as stop_guest does for this case.
+        _reclaim_stuck_process(pid, name)
         subprocess.run(["bhyvectl", f"--vm={name}", "--destroy"], capture_output=True, timeout=10)
         return
 

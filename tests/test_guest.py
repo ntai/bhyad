@@ -29,9 +29,74 @@ def test_is_running_false_when_vmm_device_stale_no_process(monkeypatch):
 
 def test_is_running_true_when_vmm_exists_and_process_alive(monkeypatch):
     monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
-    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(0, "1234\n"))
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "pgrep":
+            return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        if argv[1] == "-p":  # ps -p <pid> -o command=
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
+        return type("R", (), {"returncode": 0, "stdout": "S\n"})()  # ps -o state= -p <pid>
+
+    monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
 
     assert guest_module._is_running("web1") is True
+
+
+def test_is_running_true_when_process_stuck_mid_device_init(monkeypatch):
+    # Confirmed empirically: a bhyve process blocked in fbuf's "wait"
+    # option for a VNC client that never connects sits indefinitely
+    # showing its original launch argv rather than "bhyve: <name>" (the
+    # rename only happens once it's past device init) — this still
+    # counts as "running" for status/safety purposes, since it's alive
+    # and holding its tap device open the whole time.
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "pgrep":
+            return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        if argv[1] == "-p":
+            return type("R", (), {"returncode": 0, "stdout": "bhyve -c 2 -m 1G web1\n"})()
+        return type("R", (), {"returncode": 0, "stdout": "S\n"})()
+
+    monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
+
+    assert guest_module._is_running("web1") is True
+
+
+def test_guest_process_state_running_when_renamed(monkeypatch):
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "running"
+
+
+def test_guest_process_state_stuck_when_still_launch_argv(monkeypatch):
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve -c 2 -m 1G web1\n"})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "stuck"
+
+
+def test_guest_process_state_gone_when_no_such_process(monkeypatch):
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 1, "stdout": ""})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "gone"
+
+
+def test_guest_process_state_gone_for_a_different_guest(monkeypatch):
+    monkeypatch.setattr(
+        guest_module.subprocess,
+        "run",
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "bhyve -c 2 -m 1G web2\n"})(),
+    )
+    assert guest_module.guest_process_state(1234, "web1") == "gone"
 
 
 def _make_guest(guest_dir, conf_text):
@@ -154,6 +219,8 @@ def test_is_running_false_and_reaps_zombie_process(monkeypatch):
     def fake_run(argv, **kwargs):
         if argv[0] == "pgrep":
             return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        if argv[1] == "-p":
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
         assert argv[:3] == ["ps", "-o", "state="]
         return type("R", (), {"returncode": 0, "stdout": "Z\n"})()
 
@@ -171,6 +238,8 @@ def test_is_running_true_when_process_alive_not_zombie(monkeypatch):
     def fake_run(argv, **kwargs):
         if argv[0] == "pgrep":
             return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        if argv[1] == "-p":
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1\n"})()
         return type("R", (), {"returncode": 0, "stdout": "S\n"})()
 
     monkeypatch.setattr(guest_module.subprocess, "run", fake_run)

@@ -85,7 +85,7 @@ def test_start_guest_rejects_already_running(guest, monkeypatch):
     datastore_path, guest_dir = guest
     (guest_dir / "bhyad.pid").write_text("123")
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
 
     with pytest.raises(actions.VmActionError, match="already running"):
         actions.start_guest(datastore_path, "web1")
@@ -100,7 +100,7 @@ def test_start_guest_cleans_up_stale_state_first(guest, monkeypatch):
 
     destroyed = []
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: False)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "gone")
     monkeypatch.setattr(netconf, "destroy_tap", lambda tap: destroyed.append(tap))
     monkeypatch.setattr(actions, "_launch_bhyve", FakeLaunch())
     monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap10")
@@ -110,6 +110,58 @@ def test_start_guest_cleans_up_stale_state_first(guest, monkeypatch):
     assert destroyed == ["tap9"]
     assert (guest_dir / "run.lock").read_text() != "oldhost"
     assert (guest_dir / "bhyad.taps").read_text().strip() == "tap10"
+
+
+def test_start_guest_reclaims_process_stuck_waiting_for_vnc(guest, monkeypatch):
+    # Reproduces the real bug: a guest started with wait_for_vnc that no
+    # client ever connected to sits forever still showing its original
+    # launch argv (not yet renamed to "bhyve: <name>"), still holding its
+    # tap device's fd open. Starting it again used to go straight to
+    # destroy_tap while that fd was still open, hanging the whole request
+    # inside the kernel's tun_destroy() (confirmed empirically). It should
+    # instead recognize this as safe-to-reclaim (no guest OS has run a
+    # single instruction yet) and kill it first.
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("123")
+    (guest_dir / "bhyad.taps").write_text("tap9\n")
+
+    killed = []
+    process_killed = False
+
+    def fake_state(pid, name):
+        return "gone" if process_killed else "stuck"
+
+    def fake_kill(pid, sig):
+        nonlocal process_killed
+        killed.append((pid, sig))
+        process_killed = True
+
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "guest_process_state", fake_state)
+    monkeypatch.setattr(actions.os, "kill", fake_kill)
+    monkeypatch.setattr(netconf, "destroy_tap", lambda tap: None)
+    monkeypatch.setattr(actions, "_launch_bhyve", FakeLaunch())
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap10")
+
+    actions.start_guest(datastore_path, "web1")
+
+    assert killed == [(123, actions.signal.SIGKILL)]
+
+
+def test_start_guest_raises_if_stuck_process_wont_die(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("123")
+
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "stuck")
+    monkeypatch.setattr(actions.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(actions.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        actions, "_STUCK_KILL_TIMEOUT_SECONDS", -1
+    )  # already past deadline on first check
+
+    with pytest.raises(actions.VmActionError, match="did not terminate"):
+        actions.start_guest(datastore_path, "web1")
 
 
 def test_start_guest_retries_on_port_race(guest, monkeypatch, tmp_path):
@@ -183,13 +235,51 @@ def test_stop_guest_sends_sigterm_twice(guest, monkeypatch):
 
     signals = []
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
     monkeypatch.setattr(actions.os, "kill", lambda pid, sig: signals.append((pid, sig)))
     monkeypatch.setattr(actions.time, "sleep", lambda seconds: None)
 
     actions.stop_guest(datastore_path, "web1")
 
     assert signals == [(555, actions.signal.SIGTERM), (555, actions.signal.SIGTERM)]
+
+
+def test_stop_guest_kills_directly_when_stuck_waiting_for_vnc(guest, monkeypatch):
+    # No guest OS is running to ask nicely via ACPI in this case — SIGTERM
+    # wouldn't accomplish anything useful, so stop_guest should just end
+    # it directly instead, and clean up its vmm device right away.
+    datastore_path, guest_dir = guest
+    (guest_dir / "bhyad.pid").write_text("555")
+
+    signals = []
+    destroyed = []
+    # "stuck" everywhere a state check happens before the kill actually
+    # lands (pidfile matching, deciding how to reclaim it), then "gone"
+    # once _reclaim_stuck_process polls to confirm the kill worked.
+    killed = False
+
+    def fake_state(pid, name):
+        return "gone" if killed else "stuck"
+
+    def fake_kill(pid, sig):
+        nonlocal killed
+        signals.append((pid, sig))
+        killed = True
+
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "guest_process_state", fake_state)
+    monkeypatch.setattr(actions.os, "kill", fake_kill)
+
+    def fake_run(argv, **kwargs):
+        destroyed.append(argv)
+        return actions.subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(actions.subprocess, "run", fake_run)
+
+    actions.stop_guest(datastore_path, "web1")
+
+    assert signals == [(555, actions.signal.SIGKILL)]
+    assert destroyed == [["bhyvectl", "--vm=web1", "--destroy"]]
 
 
 def test_stop_guest_not_running_raises(guest, monkeypatch):
@@ -213,7 +303,7 @@ def test_destroy_guest_rejects_running_guest(guest, monkeypatch):
     datastore_path, guest_dir = guest
     (guest_dir / "bhyad.pid").write_text("555")
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
 
     with pytest.raises(actions.VmActionError, match="stop it first"):
         actions.destroy_guest(datastore_path, "web1")
@@ -242,6 +332,7 @@ def test_force_poweroff_runs_bhyvectl(guest, monkeypatch):
     datastore_path, _ = guest
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
     monkeypatch.setattr(actions, "_find_live_pid", lambda guest_dir, name: 4242)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -299,6 +390,41 @@ def test_force_poweroff_destroys_stale_device_when_no_process(guest, monkeypatch
     assert calls == [["bhyvectl", "--vm=web1", "--destroy"]]
 
 
+def test_force_poweroff_kills_directly_when_stuck_waiting_for_vnc(guest, monkeypatch):
+    # --force-poweroff works through the vmm device's vcpu-run loop, which
+    # a guest stuck waiting for a VNC client has never even reached yet —
+    # it wouldn't do anything. Should kill it directly instead, same as
+    # stop_guest does for this case.
+    datastore_path, _ = guest
+    killed = []
+    process_killed = False
+
+    def fake_state(pid, name):
+        return "gone" if process_killed else "stuck"
+
+    def fake_kill(pid, sig):
+        nonlocal process_killed
+        killed.append((pid, sig))
+        process_killed = True
+
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return actions.subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
+    monkeypatch.setattr(actions, "_find_live_pid", lambda guest_dir, name: 4242)
+    monkeypatch.setattr(actions, "guest_process_state", fake_state)
+    monkeypatch.setattr(actions.os, "kill", fake_kill)
+    monkeypatch.setattr(actions.subprocess, "run", fake_run)
+
+    actions.force_poweroff(datastore_path, "web1")
+
+    assert killed == [(4242, actions.signal.SIGKILL)]
+    assert calls == [["bhyvectl", "--vm=web1", "--destroy"]]
+
+
 def test_restart_guest_waits_then_starts(guest, monkeypatch):
     datastore_path, guest_dir = guest
     (guest_dir / "bhyad.pid").write_text("555")
@@ -312,7 +438,7 @@ def test_restart_guest_waits_then_starts(guest, monkeypatch):
         return vmm_calls["n"] <= 2
 
     monkeypatch.setattr(actions, "_vmm_exists", fake_vmm_exists)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
     monkeypatch.setattr(actions.os, "kill", lambda pid, sig: None)
     monkeypatch.setattr(actions, "_launch_bhyve", FakeLaunch(pid=4242))
     monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
@@ -327,7 +453,7 @@ def test_restart_guest_raises_if_guest_never_powers_off(guest, monkeypatch):
     (guest_dir / "bhyad.pid").write_text("555")
 
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)  # never actually stops
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: True)
+    monkeypatch.setattr(actions, "guest_process_state", lambda pid, name: "running")
     monkeypatch.setattr(actions.os, "kill", lambda pid, sig: None)
     monkeypatch.setattr(actions, "_RESTART_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(actions, "_RESTART_POLL_SECONDS", 0.01)
@@ -738,7 +864,11 @@ def test_stop_guest_falls_back_to_pgrep_when_pidfile_stale(guest, monkeypatch):
 
     signals = []
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)
-    monkeypatch.setattr(actions, "_process_matches", lambda pid, name: False)
+    # 999 (the stale pidfile's pid) is gone; 777 (what pgrep falls back to
+    # finding) is the real, genuinely-running process.
+    monkeypatch.setattr(
+        actions, "guest_process_state", lambda pid, name: "running" if pid == 777 else "gone"
+    )
     monkeypatch.setattr(
         actions.subprocess,
         "run",

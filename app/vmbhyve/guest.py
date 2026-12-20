@@ -126,6 +126,40 @@ class Guest:
         return names
 
 
+def guest_process_state(pid: int, name: str) -> str:
+    """"running" if `pid` is this guest's bhyve process and has already
+    renamed itself to "bhyve: <name>" (past its own device-init phase,
+    genuinely running vcpus); "stuck" if it's still showing its original
+    launch argv, "bhyve <opts...> <name>" (mid device-init — e.g. blocked
+    in fbuf's "wait" option for a VNC client that never connected —
+    confirmed empirically this can sit indefinitely, still holding its
+    tap device's fd open the whole time just like a normally-running
+    guest); "gone" otherwise (no such process, or it belongs to a
+    different guest).
+
+    Both "running" and "stuck" count as "this guest is alive" for
+    display/safety purposes (see _is_running) — code that only matched
+    the renamed form reported a guest stuck waiting for VNC as already
+    stopped, and then tried to tear down its still-in-use tap device on
+    the next start, hanging the whole request inside the kernel's own
+    tun_destroy(). They're handled differently by callers that need to
+    *reclaim* a stuck one (see actions._ensure_stopped): a "stuck" guest
+    has never actually run a single guest instruction yet, so there's
+    nothing to lose by force-killing it, unlike a "running" one."""
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5
+    )
+    if result.returncode != 0:
+        return "gone"
+    command = result.stdout.strip()
+    if command == f"bhyve: {name}":
+        return "running"
+    parts = command.split()
+    if len(parts) >= 2 and parts[0] == "bhyve" and parts[-1] == name:
+        return "stuck"
+    return "gone"
+
+
 def _reap_if_zombie(pid: int) -> bool:
     """pgrep matches a zombie by its old command-line title same as a
     live process — bhyve exiting (a graceful stop, a force-poweroff, or
@@ -157,16 +191,23 @@ def _is_running(name: str) -> bool:
     # bhyve creates this device node when it starts, but it can outlive
     # the actual process — e.g. a crash, or a force-poweroff racing a
     # process that already exited — so its mere existence isn't enough on
-    # its own; confirmed empirically (testvm). A real bhyve process with
-    # this exact command line actually being alive is the definitive check.
+    # its own; confirmed empirically (testvm). A real bhyve process for
+    # this guest actually being alive is the definitive check — matched
+    # via guest_process_state, which also catches one still mid device
+    # -init (not yet renamed to "bhyve: <name>"), e.g. blocked waiting
+    # for a VNC client to connect. "^bhyve" catches both that pre-rename
+    # form and the post-rename "bhyve: <name>" one as pgrep candidates;
+    # guest_process_state narrows to this specific guest.
     if not Path(f"/dev/vmm/{name}").exists():
         return False
-    result = subprocess.run(
-        ["pgrep", "-fx", f"bhyve: {name}"], capture_output=True, text=True, timeout=5
-    )
+    result = subprocess.run(["pgrep", "-f", "^bhyve"], capture_output=True, text=True, timeout=5)
     if result.returncode != 0:
         return False
-    return any(not _reap_if_zombie(int(pid)) for pid in result.stdout.split())
+    candidates = [int(pid) for pid in result.stdout.split()]
+    return any(
+        guest_process_state(pid, name) != "gone" and not _reap_if_zombie(pid)
+        for pid in candidates
+    )
 
 
 def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:
