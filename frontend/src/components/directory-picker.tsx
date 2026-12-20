@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Input, List, Modal, Space, Typography } from "antd";
 import { FolderAddOutlined, FolderOpenOutlined, FolderOutlined } from "@ant-design/icons";
 import { useBrowseDirectory, useCreateDirectory } from "../providers/host";
@@ -20,10 +20,22 @@ export function DirectoryPicker(props: {
   const { value, onChange, placeholder, defaultPath, style } = props;
   const [open, setOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState("/");
+  const [pathInput, setPathInput] = useState("/");
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const { data, isLoading, error } = useBrowseDirectory(open ? browsePath : undefined);
   const createDirectory = useCreateDirectory();
+
+  // Keep the editable path field in sync with where clicking through
+  // folders (or Up) actually lands — but only on success, so a typo typed
+  // into the field stays visible (with its error) instead of snapping back.
+  useEffect(() => {
+    if (data?.path) setPathInput(data.path);
+  }, [data?.path]);
+
+  const goToTypedPath = () => {
+    if (pathInput) setBrowsePath(pathInput);
+  };
 
   const submitNewFolder = () => {
     if (!data?.path || !newFolderName) return;
@@ -52,6 +64,7 @@ export function DirectoryPicker(props: {
           onClick={() => {
             const start = value?.startsWith("/") ? value : defaultPath ?? "/";
             setBrowsePath(start);
+            setPathInput(start);
             setNewFolderOpen(false);
             setOpen(true);
           }}
@@ -91,15 +104,21 @@ export function DirectoryPicker(props: {
           },
         }}
       >
-        <Space style={{ marginBottom: 8, flexShrink: 0 }}>
+        <div style={{ display: "flex", gap: 8, marginBottom: 8, flexShrink: 0 }}>
           <Button disabled={!data?.parent} onClick={() => data?.parent && setBrowsePath(data.parent)}>
             Up
           </Button>
-          <Typography.Text code>{data?.path ?? browsePath}</Typography.Text>
+          <Input
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onPressEnter={goToTypedPath}
+            style={{ flex: 1 }}
+          />
+          <Button onClick={goToTypedPath}>Go</Button>
           <Button icon={<FolderAddOutlined />} onClick={() => setNewFolderOpen(true)}>
             New folder
           </Button>
-        </Space>
+        </div>
         {newFolderOpen && (
           <Space.Compact style={{ display: "flex", marginBottom: 8, flexShrink: 0 }}>
             <Input
