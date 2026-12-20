@@ -90,15 +90,17 @@ export function useVmAction() {
       name,
       size,
       directory,
+      filename,
     }: {
       name: string;
       size: string;
       directory?: string;
+      filename?: string;
     }) =>
       unwrap(
         await apiClient.POST("/api/vms/{name}/disks", {
           params: { path: { name } },
-          body: { size, directory },
+          body: { size, directory, filename },
         }),
       ),
     onSuccess: (_data, { name }) => {

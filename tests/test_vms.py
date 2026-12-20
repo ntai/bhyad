@@ -242,8 +242,8 @@ def test_create_vm_with_multiple_disks(datastore, monkeypatch, tmp_path_factory)
     )
     assert resp.status_code == 201
     assert captured["disks"] == [
-        {"size": "10G", "directory": None, "existing_path": None},
-        {"size": "20G", "directory": str(other_dir), "existing_path": None},
+        {"size": "10G", "directory": None, "existing_path": None, "filename": None},
+        {"size": "20G", "directory": str(other_dir), "existing_path": None, "filename": None},
     ]
 
 
@@ -267,7 +267,9 @@ def test_create_vm_accepts_unregistered_disk_directory(datastore, monkeypatch, t
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 201
-    assert captured["disks"] == [{"size": "10G", "directory": str(other_dir), "existing_path": None}]
+    assert captured["disks"] == [
+        {"size": "10G", "directory": str(other_dir), "existing_path": None, "filename": None}
+    ]
 
 
 def test_create_vm_rejects_nonexistent_disk_directory(datastore):
@@ -299,7 +301,9 @@ def test_create_vm_with_existing_disk(datastore, monkeypatch, tmp_path_factory):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 201
-    assert captured["disks"] == [{"size": "20G", "directory": None, "existing_path": str(existing)}]
+    assert captured["disks"] == [
+        {"size": "20G", "directory": None, "existing_path": str(existing), "filename": None}
+    ]
 
 
 def test_create_vm_with_iso(datastore, monkeypatch, tmp_path_factory):
@@ -397,6 +401,17 @@ def test_add_disk(datastore):
     )
     assert resp.status_code == 201
     assert resp.json()["config"]["disk0_name"] == "disk0.img"
+
+
+def test_add_disk_with_custom_filename(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks",
+        json={"size": "10G", "filename": "data.img"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_name"] == "data.img"
 
 
 def test_add_disk_accepts_unregistered_directory(datastore, tmp_path_factory):

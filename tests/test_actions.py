@@ -508,6 +508,44 @@ def test_create_guest_multiple_disks_and_custom_directory(tmp_path, monkeypatch,
     assert (other_dir / "newvm-disk1.img").exists()
 
 
+def test_create_guest_uses_custom_disk_filename(tmp_path):
+    actions.create_guest(
+        tmp_path, "newvm", cpu="2", memory="1G",
+        disks=[{"size": "10G", "directory": None, "filename": "root.img"}],
+        switch=None, graphics=False,
+    )
+
+    guest_dir = tmp_path / "newvm"
+    conf = (guest_dir / "newvm.conf").read_text()
+    assert 'disk0_name="root.img"' in conf
+    assert (guest_dir / "root.img").exists()
+    assert not (guest_dir / "disk0.img").exists()
+
+
+def test_create_guest_rejects_disk_filename_with_path_separator(tmp_path):
+    with pytest.raises(actions.VmActionError, match="not a valid disk filename"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G",
+            disks=[{"size": "10G", "directory": None, "filename": "sub/root.img"}],
+            switch=None, graphics=False,
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
+def test_create_guest_rejects_disk_filename_collision(tmp_path):
+    guest_dir = tmp_path / "newvm"
+    with pytest.raises(actions.VmActionError, match="already exists"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G",
+            disks=[
+                {"size": "10G", "directory": None, "filename": "root.img"},
+                {"size": "5G", "directory": None, "filename": "root.img"},
+            ],
+            switch=None, graphics=False,
+        )
+    assert not guest_dir.exists()
+
+
 def test_create_guest_attaches_existing_disk(tmp_path, tmp_path_factory):
     other_dir = tmp_path_factory.mktemp("otherpool")
     existing = other_dir / "reused.img"
@@ -662,6 +700,31 @@ def test_add_disk_in_custom_directory(guest, tmp_path_factory):
     assert (other_dir / "web1-disk0.img").exists()
     conf = (guest_dir / "web1.conf").read_text()
     assert 'disk0_dev="custom"' in conf
+
+
+def test_add_disk_with_custom_filename(guest):
+    datastore_path, guest_dir = guest
+
+    disk_name = actions.add_disk(datastore_path, "web1", size="5G", filename="data.img")
+
+    assert disk_name == "data.img"
+    assert (guest_dir / "data.img").exists()
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_name="data.img"' in conf
+
+
+def test_add_disk_rejects_bad_filename(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="not a valid disk filename"):
+        actions.add_disk(datastore_path, "web1", size="5G", filename="../escape.img")
+
+
+def test_add_disk_rejects_filename_collision(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "data.img").write_bytes(b"x")
+
+    with pytest.raises(actions.VmActionError, match="already exists"):
+        actions.add_disk(datastore_path, "web1", size="5G", filename="data.img")
 
 
 def test_add_disk_rejects_bad_directory(guest):

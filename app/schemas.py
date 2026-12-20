@@ -92,7 +92,9 @@ class DiskSpec(BaseModel):
     # GET /api/host/browse file-chooser dialog or typed directly — no
     # pre-registered allowlist.
     directory: str | None = None
+    # None = auto-named ("disk{N}.img", or "{vm}-disk{N}.img" in `directory`)
     existing_path: str | None = None
+    filename: str | None = None
 
 
 class VmCreate(BaseModel):
@@ -130,6 +132,7 @@ class VmUpdate(BaseModel):
 class DiskCreate(BaseModel):
     size: str = "20G"
     directory: str | None = None
+    filename: str | None = None
 
 
 class CdromAttach(BaseModel):

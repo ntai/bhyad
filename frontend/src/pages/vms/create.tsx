@@ -135,6 +135,7 @@ export function VmCreatePage() {
                     formProps.form?.setFieldValue(["disks", field.name, "existing_path"], undefined);
                     formProps.form?.setFieldValue(["disks", field.name, "size"], "20G");
                     formProps.form?.setFieldValue(["disks", field.name, "directory"], undefined);
+                    formProps.form?.setFieldValue(["disks", field.name, "filename"], undefined);
                   };
                   return (
                     <Space key={field.key} align="baseline" style={{ display: "flex", marginBottom: 8 }}>
@@ -168,6 +169,13 @@ export function VmCreatePage() {
                               defaultPath={vmDir}
                               style={{ width: 320 }}
                             />
+                          </Form.Item>
+                          <Form.Item
+                            name={[field.name, "filename"]}
+                            rules={[{ pattern: /^[^/]+$/, message: "no \"/\"" }]}
+                            noStyle
+                          >
+                            <Input placeholder="filename (auto-named if blank)" style={{ width: 220 }} />
                           </Form.Item>
                         </>
                       )}

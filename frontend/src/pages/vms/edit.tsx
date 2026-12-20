@@ -85,7 +85,7 @@ export function VmEditPage() {
   }));
 
   const [diskModalOpen, setDiskModalOpen] = useState(false);
-  const [diskForm] = Form.useForm<{ size: string; directory?: string }>();
+  const [diskForm] = Form.useForm<{ size: string; directory?: string; filename?: string }>();
   const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [existingDiskModalOpen, setExistingDiskModalOpen] = useState(false);
@@ -346,10 +346,10 @@ export function VmEditPage() {
         okText="Add disk"
         okButtonProps={{ loading: addDisk.isPending }}
         onOk={async () => {
-          const { size, directory } = await diskForm.validateFields();
+          const { size, directory, filename } = await diskForm.validateFields();
           if (!vm) return;
           addDisk.mutate(
-            { name: vm.name, size, directory },
+            { name: vm.name, size, directory, filename },
             {
               onSuccess: () => {
                 setDiskModalOpen(false);
@@ -372,6 +372,13 @@ export function VmEditPage() {
               placeholder={vmConfigDir ? `in VM directory (${vmConfigDir})` : "in VM directory"}
               defaultPath={vmConfigDir}
             />
+          </Form.Item>
+          <Form.Item
+            label="Filename"
+            name="filename"
+            rules={[{ pattern: /^[^/]+$/, message: "no \"/\"" }]}
+          >
+            <Input placeholder="auto-named if left blank" />
           </Form.Item>
         </Form>
         <Typography.Text type="secondary">

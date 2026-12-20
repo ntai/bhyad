@@ -817,6 +817,8 @@ export interface components {
             size: string;
             /** Directory */
             directory?: string | null;
+            /** Filename */
+            filename?: string | null;
         };
         /** DiskHardwareOut */
         DiskHardwareOut: {
@@ -857,6 +859,8 @@ export interface components {
             directory?: string | null;
             /** Existing Path */
             existing_path?: string | null;
+            /** Filename */
+            filename?: string | null;
         };
         /**
          * GuestStatus

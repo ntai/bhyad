@@ -98,7 +98,12 @@ def create_vm(
             cpu=payload.cpu,
             memory=payload.memory,
             disks=[
-                {"size": d.size, "directory": d.directory, "existing_path": d.existing_path}
+                {
+                    "size": d.size,
+                    "directory": d.directory,
+                    "existing_path": d.existing_path,
+                    "filename": d.filename,
+                }
                 for d in payload.disks
             ],
             switch=payload.switch,
@@ -153,7 +158,9 @@ def add_disk(
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
     try:
-        actions.add_disk(datastore_path, name, size=payload.size, directory=payload.directory)
+        actions.add_disk(
+            datastore_path, name, size=payload.size, directory=payload.directory, filename=payload.filename
+        )
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)

@@ -30,29 +30,43 @@ class VmActionError(RuntimeError):
 
 
 def _allocate_disk_file(
-    action: str, guest_dir: Path, name: str, index: int, size: str, directory: str | None
+    action: str,
+    guest_dir: Path,
+    name: str,
+    index: int,
+    size: str,
+    directory: str | None,
+    filename: str | None = None,
 ) -> tuple[Path, dict[str, str]]:
-    """Creates a sparse disk{index}.img and returns its .conf entries.
+    """Creates a sparse disk image and returns its .conf entries.
     directory=None places it inside the guest's own directory (the normal
     case, disk_dev left as the "file" default); otherwise it's created in
     that directory instead — e.g. a separate pool/disk from the datastore
-    — with disk_dev="custom" and an absolute path. The filename includes
-    the guest name in the custom case since that directory may hold disks
-    for several guests."""
+    — with disk_dev="custom" and an absolute path. filename overrides the
+    auto-generated name ("disk{index}.img", or "{name}-disk{index}.img" in
+    the custom-directory case, since that directory may hold disks for
+    several guests) — same single-path-segment restriction as a directory-
+    picker's "New folder" name."""
+    if filename is not None and (not filename or filename in (".", "..") or "/" in filename):
+        raise VmActionError(action, name, f"{filename!r} is not a valid disk filename")
+
     if directory:
         disk_dir = Path(directory)
         if not disk_dir.is_dir():
             raise VmActionError(action, name, f"{directory!r} is not a directory on this host")
-        disk_path = disk_dir / f"{name}-disk{index}.img"
+        disk_path = disk_dir / (filename or f"{name}-disk{index}.img")
         conf = {
             f"disk{index}_type": "virtio-blk",
             f"disk{index}_dev": "custom",
             f"disk{index}_name": str(disk_path),
         }
     else:
-        disk_name = f"disk{index}.img"
+        disk_name = filename or f"disk{index}.img"
         disk_path = guest_dir / disk_name
         conf = {f"disk{index}_type": "virtio-blk", f"disk{index}_name": disk_name}
+
+    if filename is not None and disk_path.exists():
+        raise VmActionError(action, name, f"{disk_path} already exists")
 
     result = subprocess.run(
         ["truncate", "-s", size, str(disk_path)], capture_output=True, text=True, timeout=10
@@ -120,7 +134,7 @@ def create_guest(
                 conf[f"disk{index}_name"] = existing_path
             else:
                 _disk_path, disk_conf = _allocate_disk_file(
-                    "create", guest_dir, name, index, disk["size"], disk.get("directory")
+                    "create", guest_dir, name, index, disk["size"], disk.get("directory"), disk.get("filename")
                 )
                 conf.update(disk_conf)
             index += 1
@@ -171,7 +185,9 @@ def update_guest(datastore_path: Path, name: str, *, cpu: str | None, memory: st
         write_conf_value(conf_file, "memory", memory)
 
 
-def add_disk(datastore_path: Path, name: str, *, size: str, directory: str | None = None) -> str:
+def add_disk(
+    datastore_path: Path, name: str, *, size: str, directory: str | None = None, filename: str | None = None
+) -> str:
     """Allocate a new sparse disk image and append it to the guest's .conf
     as the next disk{N}, matching how create_guest lays out its disks.
     Takes effect on the next start, same caveat as update_guest."""
@@ -190,7 +206,7 @@ def add_disk(datastore_path: Path, name: str, *, size: str, directory: str | Non
     while f"disk{index}_name" in config:
         index += 1
 
-    disk_path, disk_conf = _allocate_disk_file("add-disk", guest_dir, name, index, size, directory)
+    disk_path, disk_conf = _allocate_disk_file("add-disk", guest_dir, name, index, size, directory, filename)
     try:
         for key, value in disk_conf.items():
             write_conf_value(conf_file, key, value)
