@@ -81,6 +81,11 @@ def create_guest(
     if not is_valid_name(name):
         raise VmActionError("create", name, "invalid guest name")
     for disk in disks:
+        existing_path = disk.get("existing_path")
+        if existing_path:
+            if not Path(existing_path).is_file():
+                raise VmActionError("create", name, f"{existing_path!r} does not exist")
+            continue
         size = disk.get("size") or ""
         if not _SIZE_RE.match(size):
             raise VmActionError("create", name, "disk size must look like 20G or 512M")
@@ -108,10 +113,16 @@ def create_guest(
 
         index = 0
         for disk in disks:
-            _disk_path, disk_conf = _allocate_disk_file(
-                "create", guest_dir, name, index, disk["size"], disk.get("directory")
-            )
-            conf.update(disk_conf)
+            existing_path = disk.get("existing_path")
+            if existing_path:
+                conf[f"disk{index}_type"] = "virtio-blk"
+                conf[f"disk{index}_dev"] = "custom"
+                conf[f"disk{index}_name"] = existing_path
+            else:
+                _disk_path, disk_conf = _allocate_disk_file(
+                    "create", guest_dir, name, index, disk["size"], disk.get("directory")
+                )
+                conf.update(disk_conf)
             index += 1
         if iso_path is not None:
             conf[f"disk{index}_type"] = "ahci-cd"
@@ -275,6 +286,35 @@ def attach_physical_disk(datastore_path: Path, name: str, *, device_path: str) -
     write_conf_value(conf_file, f"disk{index}_type", "virtio-blk")
     write_conf_value(conf_file, f"disk{index}_dev", "custom")
     write_conf_value(conf_file, f"disk{index}_name", device_path)
+    return f"disk{index}"
+
+
+def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> str:
+    """Attach an existing virtio-blk disk image file as the next disk{N}
+    — the same disk_dev="custom" shape attach_physical_disk uses for a raw
+    device, just for a regular file instead (e.g. one left over from a
+    prior detach_disk, or copy_disk's destination). Takes effect on the
+    next start. detach_disk already treats any disk_dev="custom" entry as
+    not its to delete, so detaching this again later leaves the file
+    alone, same as a physical disk or an attached ISO."""
+    if not is_valid_name(name):
+        raise VmActionError("attach-disk", name, "invalid guest name")
+    if not Path(disk_path).is_file():
+        raise VmActionError("attach-disk", name, f"{disk_path!r} does not exist")
+
+    guest_dir = datastore_path / name
+    conf_file = guest_dir / f"{name}.conf"
+    if not conf_file.is_file():
+        raise VmActionError("attach-disk", name, "guest not found")
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"disk{index}_name" in config:
+        index += 1
+
+    write_conf_value(conf_file, f"disk{index}_type", "virtio-blk")
+    write_conf_value(conf_file, f"disk{index}_dev", "custom")
+    write_conf_value(conf_file, f"disk{index}_name", disk_path)
     return f"disk{index}"
 
 

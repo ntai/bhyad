@@ -75,6 +75,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vms/{name}/disks/existing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Attach Existing Disk */
+        post: operations["attach_existing_disk_api_vms__name__disks_existing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vms/{name}/cdrom": {
         parameters: {
             query?: never;
@@ -484,7 +501,10 @@ export interface paths {
          * @description Backs the directory-picker dialog used wherever a VM disk's
          *     location is chosen — operator-gated since it exposes the host's
          *     filesystem layout (not just VM-related paths) and is only ever a
-         *     prelude to an operator-only write.
+         *     prelude to an operator-only write. include_files=true switches it to
+         *     also list regular files, not just directories — e.g. picking an
+         *     existing disk image to attach rather than a directory to put a new
+         *     one in.
          */
         get: operations["browse_directory_api_host_browse_get"];
         put?: never;
@@ -735,6 +755,11 @@ export interface components {
             name: string;
             /** Path */
             path: string;
+            /**
+             * Is Dir
+             * @default true
+             */
+            is_dir: boolean;
         };
         /** DirectoryListingOut */
         DirectoryListingOut: {
@@ -749,6 +774,11 @@ export interface components {
         DiskAttach: {
             /** Device */
             device: string;
+        };
+        /** DiskAttachExisting */
+        DiskAttachExisting: {
+            /** Path */
+            path: string;
         };
         /** DiskCopyJobOut */
         DiskCopyJobOut: {
@@ -825,6 +855,8 @@ export interface components {
             size: string;
             /** Directory */
             directory?: string | null;
+            /** Existing Path */
+            existing_path?: string | null;
         };
         /**
          * GuestStatus
@@ -1347,6 +1379,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DiskAttach"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VmDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    attach_existing_disk_api_vms__name__disks_existing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiskAttachExisting"];
             };
         };
         responses: {
@@ -2108,6 +2175,7 @@ export interface operations {
         parameters: {
             query?: {
                 path?: string | null;
+                include_files?: boolean;
             };
             header?: never;
             path?: never;

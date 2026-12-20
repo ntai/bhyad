@@ -260,6 +260,24 @@ def test_list_directory_entries_lists_subdirectories_only(tmp_path):
     assert listing.entries[0].path == str(tmp_path / "sub1")
 
 
+def test_list_directory_entries_excludes_files_by_default(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "disk0.img").write_bytes(b"x")
+
+    listing = host.list_directory_entries(str(tmp_path))
+
+    assert [e.name for e in listing.entries] == ["sub"]
+
+
+def test_list_directory_entries_includes_files_when_requested(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "disk0.img").write_bytes(b"x")
+
+    listing = host.list_directory_entries(str(tmp_path), include_files=True)
+
+    assert [(e.name, e.is_dir) for e in listing.entries] == [("sub", True), ("disk0.img", False)]
+
+
 def test_list_directory_entries_defaults_to_root():
     listing = host.list_directory_entries(None)
     assert listing.path == "/"
@@ -323,6 +341,20 @@ def test_api_browse_lists_subdirectories(tmp_path):
     assert [e["name"] for e in body["entries"]] == ["sub"]
 
 
+def test_api_browse_include_files(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "disk0.img").write_bytes(b"x")
+    token = make_token(["vm-operator"])
+    resp = client.get(
+        "/api/host/browse",
+        params={"path": str(tmp_path), "include_files": "true"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    entries = resp.json()["entries"]
+    assert [(e["name"], e["is_dir"]) for e in entries] == [("sub", True), ("disk0.img", False)]
+
+
 def test_api_browse_rejects_bad_path():
     token = make_token(["vm-operator"])
     resp = client.get(
@@ -383,7 +415,7 @@ def test_api_make_directory_creates_and_lists(tmp_path):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 201
-    assert resp.json() == {"name": "newdir", "path": str(tmp_path / "newdir")}
+    assert resp.json() == {"name": "newdir", "path": str(tmp_path / "newdir"), "is_dir": True}
 
     resp = client.get(
         "/api/host/browse", params={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}

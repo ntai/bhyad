@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Create, useForm } from "@refinedev/antd";
 import { useList } from "@refinedev/core";
 import { AutoComplete, Button, Checkbox, Form, Input, Select, Space, TreeSelect, Typography } from "antd";
@@ -18,6 +18,10 @@ type VmSummary = components["schemas"]["VmSummary"];
 
 export function VmCreatePage() {
   const { formProps, saveButtonProps } = useForm<VmCreate>({ resource: "vms" });
+  // Which disk rows (by Form.List field key) attach an existing disk image
+  // instead of allocating a new one — tracked outside the form since it
+  // only changes which fields render, not a value that gets submitted.
+  const [existingDiskRows, setExistingDiskRows] = useState<Set<number>>(new Set());
   const { data: isoFiles } = useIsoFiles();
   const { data: host } = useHostInfo();
   const { data: settings } = useSettings();
@@ -119,29 +123,63 @@ export function VmCreatePage() {
           <Form.List name="disks" initialValue={[{ size: "20G" }]}>
             {(fields, { add, remove }) => (
               <>
-                {fields.map((field) => (
-                  <Space key={field.key} align="baseline" style={{ display: "flex", marginBottom: 8 }}>
-                    <Form.Item
-                      name={[field.name, "size"]}
-                      rules={[
-                        { required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" },
-                      ]}
-                      noStyle
-                    >
-                      <DiskSizeInput />
-                    </Form.Item>
-                    <Form.Item name={[field.name, "directory"]} noStyle>
-                      <DirectoryPicker
-                        placeholder={directoryPlaceholder}
-                        defaultPath={vmDir}
-                        style={{ width: 320 }}
-                      />
-                    </Form.Item>
-                    {fields.length > 1 && (
-                      <MinusCircleOutlined onClick={() => remove(field.name)} />
-                    )}
-                  </Space>
-                ))}
+                {fields.map((field) => {
+                  const isExisting = existingDiskRows.has(field.key);
+                  const toggleExisting = () => {
+                    setExistingDiskRows((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(field.key)) next.delete(field.key);
+                      else next.add(field.key);
+                      return next;
+                    });
+                    formProps.form?.setFieldValue(["disks", field.name, "existing_path"], undefined);
+                    formProps.form?.setFieldValue(["disks", field.name, "size"], "20G");
+                    formProps.form?.setFieldValue(["disks", field.name, "directory"], undefined);
+                  };
+                  return (
+                    <Space key={field.key} align="baseline" style={{ display: "flex", marginBottom: 8 }}>
+                      {isExisting ? (
+                        <Form.Item
+                          name={[field.name, "existing_path"]}
+                          rules={[{ required: true, message: "pick an existing disk image" }]}
+                          noStyle
+                        >
+                          <DirectoryPicker
+                            pickFiles
+                            placeholder="Existing disk image"
+                            defaultPath={vmDir}
+                            style={{ width: 420 }}
+                          />
+                        </Form.Item>
+                      ) : (
+                        <>
+                          <Form.Item
+                            name={[field.name, "size"]}
+                            rules={[
+                              { required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" },
+                            ]}
+                            noStyle
+                          >
+                            <DiskSizeInput />
+                          </Form.Item>
+                          <Form.Item name={[field.name, "directory"]} noStyle>
+                            <DirectoryPicker
+                              placeholder={directoryPlaceholder}
+                              defaultPath={vmDir}
+                              style={{ width: 320 }}
+                            />
+                          </Form.Item>
+                        </>
+                      )}
+                      <Button type="link" size="small" onClick={toggleExisting}>
+                        {isExisting ? "Create new instead" : "Use existing disk"}
+                      </Button>
+                      {fields.length > 1 && (
+                        <MinusCircleOutlined onClick={() => remove(field.name)} />
+                      )}
+                    </Space>
+                  );
+                })}
                 <Button type="dashed" icon={<PlusOutlined />} onClick={() => add({ size: "20G" })}>
                   Add disk
                 </Button>

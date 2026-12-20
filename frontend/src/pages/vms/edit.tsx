@@ -57,6 +57,7 @@ export function VmEditPage() {
     restart,
     addDisk,
     attachPhysicalDisk,
+    attachExistingDisk,
     attachCdrom,
     detachDisk,
     addNetwork,
@@ -87,6 +88,8 @@ export function VmEditPage() {
   const [diskForm] = Form.useForm<{ size: string; directory?: string }>();
   const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
+  const [existingDiskModalOpen, setExistingDiskModalOpen] = useState(false);
+  const [existingDiskForm] = Form.useForm<{ path: string }>();
   const [isoModalOpen, setIsoModalOpen] = useState(false);
   const [isoForm] = Form.useForm<{ iso_path: string; boot_first: boolean }>();
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
@@ -222,6 +225,9 @@ export function VmEditPage() {
             </Button>
             <Button size="small" onClick={() => setPhysicalDiskModalOpen(true)}>
               Attach physical disk
+            </Button>
+            <Button size="small" onClick={() => setExistingDiskModalOpen(true)}>
+              Attach existing disk
             </Button>
             <Button size="small" onClick={() => setIsoModalOpen(true)}>
               Attach ISO
@@ -414,6 +420,39 @@ export function VmEditPage() {
           (as a guest disk or a member of one of its own ZFS pools) are listed, but that check
           can&apos;t see every possible use (e.g. a manually mounted filesystem) — double-check
           before attaching. Takes effect on the next start.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Attach an existing disk"
+        open={existingDiskModalOpen}
+        onCancel={() => setExistingDiskModalOpen(false)}
+        okText="Attach"
+        okButtonProps={{ loading: attachExistingDisk.isPending }}
+        onOk={async () => {
+          const { path } = await existingDiskForm.validateFields();
+          if (!vm) return;
+          attachExistingDisk.mutate(
+            { name: vm.name, path },
+            {
+              onSuccess: () => {
+                setExistingDiskModalOpen(false);
+                existingDiskForm.resetFields();
+              },
+            },
+          );
+        }}
+      >
+        <Form form={existingDiskForm} layout="vertical">
+          <Form.Item label="Disk image" name="path" rules={[{ required: true }]}>
+            <DirectoryPicker pickFiles placeholder="Pick an existing disk image" defaultPath={vmConfigDir} />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Attached as-is, wherever it already lives — e.g. a disk detached from another VM, or
+          a destination from a disk Copy above. Doesn&apos;t move or copy the file; detaching it
+          later leaves it alone too, same as a physical disk or an attached ISO. Takes effect on
+          the next start.
         </Typography.Text>
       </Modal>
 

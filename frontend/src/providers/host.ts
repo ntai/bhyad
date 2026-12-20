@@ -21,11 +21,15 @@ export function useZfsDatasets() {
   });
 }
 
-export function useBrowseDirectory(path: string | undefined) {
+export function useBrowseDirectory(path: string | undefined, includeFiles = false) {
   return useQuery({
-    queryKey: ["host", "browse", path],
+    queryKey: ["host", "browse", path, includeFiles],
     queryFn: async () =>
-      unwrap(await apiClient.GET("/api/host/browse", { params: { query: { path } } })),
+      unwrap(
+        await apiClient.GET("/api/host/browse", {
+          params: { query: { path, include_files: includeFiles } },
+        }),
+      ),
     enabled: path !== undefined,
   });
 }

@@ -281,6 +281,7 @@ class BrowseError(RuntimeError):
 class DirectoryEntry:
     name: str
     path: str
+    is_dir: bool = True
 
 
 @dataclass(frozen=True)
@@ -306,14 +307,17 @@ def _resolve_browsable_path(path: str) -> Path:
     return base
 
 
-def list_directory_entries(path: str | None) -> DirectoryListing:
+def list_directory_entries(path: str | None, *, include_files: bool = False) -> DirectoryListing:
     """Subdirectories of `path` (default "/") for a server-side directory
     picker — e.g. choosing where to put a new VM disk image, replacing the
     old "register a directory first" model with an actual file-chooser UI.
-    Only ever lists directories, never regular files, and silently skips
-    any entry os.scandir/stat can't read (permission-denied, a broken
-    symlink, ...) rather than failing the whole listing over one bad
-    entry."""
+    Only ever lists directories, never regular files, unless include_files
+    is set (e.g. picking an existing disk image to attach as-is, rather
+    than a directory to put a new one in) — entries report is_dir so the
+    picker can tell the two apart (navigate into a directory, select a
+    file). Silently skips any entry os.scandir/stat can't read (permission
+    -denied, a broken symlink, ...) rather than failing the whole listing
+    over one bad entry."""
     base = _resolve_browsable_path(path) if path else Path("/")
     try:
         resolved = base.resolve(strict=True)
@@ -328,13 +332,19 @@ def list_directory_entries(path: str | None) -> DirectoryListing:
             for entry in it:
                 try:
                     if entry.is_dir(follow_symlinks=True):
-                        entries.append(DirectoryEntry(name=entry.name, path=str(resolved / entry.name)))
+                        entries.append(
+                            DirectoryEntry(name=entry.name, path=str(resolved / entry.name), is_dir=True)
+                        )
+                    elif include_files and entry.is_file(follow_symlinks=True):
+                        entries.append(
+                            DirectoryEntry(name=entry.name, path=str(resolved / entry.name), is_dir=False)
+                        )
                 except OSError:
                     continue
     except OSError as exc:
         raise BrowseError(str(exc)) from exc
 
-    entries.sort(key=lambda e: e.name.lower())
+    entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
     return DirectoryListing(path=str(resolved), entries=entries)
 
 

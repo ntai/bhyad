@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Button, Input, List, Modal, Space, Typography } from "antd";
-import { FolderAddOutlined, FolderOpenOutlined, FolderOutlined } from "@ant-design/icons";
+import {
+  FileOutlined,
+  FolderAddOutlined,
+  FolderOpenOutlined,
+  FolderOutlined,
+} from "@ant-design/icons";
 import { useBrowseDirectory, useCreateDirectory } from "../providers/host";
 
 function errorDetail(err: unknown): string {
@@ -15,15 +20,19 @@ export function DirectoryPicker(props: {
   // config directory, so picking a disk location starts from the place
   // disks already default to rather than the filesystem root.
   defaultPath?: string;
+  // Picks an existing file (e.g. a disk image to attach) instead of a
+  // directory — the listing also shows files, clicking one selects it
+  // immediately rather than navigating into it.
+  pickFiles?: boolean;
   style?: React.CSSProperties;
 }) {
-  const { value, onChange, placeholder, defaultPath, style } = props;
+  const { value, onChange, placeholder, defaultPath, pickFiles, style } = props;
   const [open, setOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState("/");
   const [pathInput, setPathInput] = useState("/");
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
-  const { data, isLoading, error } = useBrowseDirectory(open ? browsePath : undefined);
+  const { data, isLoading, error } = useBrowseDirectory(open ? browsePath : undefined, pickFiles);
   const createDirectory = useCreateDirectory();
 
   // Keep the editable path field in sync with where clicking through
@@ -35,6 +44,11 @@ export function DirectoryPicker(props: {
 
   const goToTypedPath = () => {
     if (pathInput) setBrowsePath(pathInput);
+  };
+
+  const selectPath = (path: string) => {
+    onChange?.(path);
+    setOpen(false);
   };
 
   const submitNewFolder = () => {
@@ -71,14 +85,11 @@ export function DirectoryPicker(props: {
         />
       </Space.Compact>
       <Modal
-        title="Choose a directory"
+        title={pickFiles ? "Choose a disk image" : "Choose a directory"}
         open={open}
         onCancel={() => setOpen(false)}
-        onOk={() => {
-          onChange?.(data?.path ?? browsePath);
-          setOpen(false);
-        }}
-        okText="Select this folder"
+        onOk={() => selectPath(pathInput || browsePath)}
+        okText={pickFiles ? "Use this path" : "Select this folder"}
         // Fixed-size dialog with a native-style resize handle (bottom-right
         // corner) — a real file chooser doesn't grow/shrink with its
         // contents, and the browser's own `resize` CSS gives drag-to-resize
@@ -148,8 +159,15 @@ export function DirectoryPicker(props: {
               loading={isLoading}
               dataSource={data?.entries}
               renderItem={(entry) => (
-                <List.Item style={{ cursor: "pointer" }} onClick={() => setBrowsePath(entry.path)}>
-                  <FolderOutlined style={{ marginRight: 8 }} />
+                <List.Item
+                  style={{ cursor: "pointer" }}
+                  onClick={() => (entry.is_dir ? setBrowsePath(entry.path) : selectPath(entry.path))}
+                >
+                  {entry.is_dir ? (
+                    <FolderOutlined style={{ marginRight: 8 }} />
+                  ) : (
+                    <FileOutlined style={{ marginRight: 8 }} />
+                  )}
                   {entry.name}
                 </List.Item>
               )}

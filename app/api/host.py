@@ -23,14 +23,17 @@ def get_zfs_datasets(user: User = Depends(require_viewer)) -> list[ZfsDatasetOut
 
 @router.get("/browse", response_model=DirectoryListingOut)
 def browse_directory(
-    path: str | None = None, user: User = Depends(require_operator)
+    path: str | None = None, include_files: bool = False, user: User = Depends(require_operator)
 ) -> DirectoryListingOut:
     """Backs the directory-picker dialog used wherever a VM disk's
     location is chosen — operator-gated since it exposes the host's
     filesystem layout (not just VM-related paths) and is only ever a
-    prelude to an operator-only write."""
+    prelude to an operator-only write. include_files=true switches it to
+    also list regular files, not just directories — e.g. picking an
+    existing disk image to attach rather than a directory to put a new
+    one in."""
     try:
-        listing = list_directory_entries(path)
+        listing = list_directory_entries(path, include_files=include_files)
     except BrowseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return DirectoryListingOut.from_listing(listing)

@@ -12,6 +12,7 @@ from .. import host
 from ..schemas import (
     CdromAttach,
     DiskAttach,
+    DiskAttachExisting,
     DiskCopyJobOut,
     DiskCopyRequest,
     DiskCreate,
@@ -96,7 +97,10 @@ def create_vm(
             payload.name,
             cpu=payload.cpu,
             memory=payload.memory,
-            disks=[{"size": d.size, "directory": d.directory} for d in payload.disks],
+            disks=[
+                {"size": d.size, "directory": d.directory, "existing_path": d.existing_path}
+                for d in payload.disks
+            ],
             switch=payload.switch,
             graphics=payload.graphics,
             iso_path=payload.iso_path,
@@ -178,6 +182,24 @@ def attach_physical_disk(
     device_path = host.resolve_stable_path(payload.device)
     try:
         actions.attach_physical_disk(datastore_path, name, device_path=device_path)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    guest = load_guest(datastore_path, name)
+    assert guest is not None
+    return _detail(session, guest)
+
+
+@router.post("/{name}/disks/existing", status_code=201, response_model=VmDetail)
+def attach_existing_disk(
+    name: str,
+    payload: DiskAttachExisting,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> VmDetail:
+    settings = get_settings()
+    datastore_path = _resolve_datastore(settings, name)
+    try:
+        actions.attach_existing_disk(datastore_path, name, disk_path=payload.path)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)

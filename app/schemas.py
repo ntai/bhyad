@@ -82,12 +82,17 @@ class VmDetail(VmSummary):
 
 
 class DiskSpec(BaseModel):
+    # Exactly one of these two is used: existing_path attaches an already-
+    # existing disk image as-is (size/directory are ignored); otherwise a
+    # new sparse image of `size` is allocated in `directory` (None = inside
+    # the guest's own directory) — same as before this field existed.
     size: str = "20G"
     # None = inside the guest's own directory (the datastore); otherwise
     # any absolute, existing directory on the host, picked via the
     # GET /api/host/browse file-chooser dialog or typed directly — no
     # pre-registered allowlist.
     directory: str | None = None
+    existing_path: str | None = None
 
 
 class VmCreate(BaseModel):
@@ -140,6 +145,10 @@ class PxeIsoOut(BaseModel):
 
 class DiskAttach(BaseModel):
     device: str
+
+
+class DiskAttachExisting(BaseModel):
+    path: str
 
 
 class NetworkCreate(BaseModel):
@@ -376,6 +385,7 @@ class RestoreResultOut(BaseModel):
 class DirectoryEntryOut(BaseModel):
     name: str
     path: str
+    is_dir: bool = True
 
 
 class DirectoryListingOut(BaseModel):
@@ -389,7 +399,7 @@ class DirectoryListingOut(BaseModel):
         return cls(
             path=listing.path,
             parent=None if parent == listing.path else parent,
-            entries=[DirectoryEntryOut(name=e.name, path=e.path) for e in listing.entries],
+            entries=[DirectoryEntryOut(name=e.name, path=e.path, is_dir=e.is_dir) for e in listing.entries],
         )
 
 

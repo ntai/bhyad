@@ -242,8 +242,8 @@ def test_create_vm_with_multiple_disks(datastore, monkeypatch, tmp_path_factory)
     )
     assert resp.status_code == 201
     assert captured["disks"] == [
-        {"size": "10G", "directory": None},
-        {"size": "20G", "directory": str(other_dir)},
+        {"size": "10G", "directory": None, "existing_path": None},
+        {"size": "20G", "directory": str(other_dir), "existing_path": None},
     ]
 
 
@@ -267,7 +267,7 @@ def test_create_vm_accepts_unregistered_disk_directory(datastore, monkeypatch, t
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 201
-    assert captured["disks"] == [{"size": "10G", "directory": str(other_dir)}]
+    assert captured["disks"] == [{"size": "10G", "directory": str(other_dir), "existing_path": None}]
 
 
 def test_create_vm_rejects_nonexistent_disk_directory(datastore):
@@ -278,6 +278,28 @@ def test_create_vm_rejects_nonexistent_disk_directory(datastore):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409
+
+
+def test_create_vm_with_existing_disk(datastore, monkeypatch, tmp_path_factory):
+    captured = {}
+    other_dir = tmp_path_factory.mktemp("otherpool")
+    existing = other_dir / "reused.img"
+    existing.write_bytes(b"x" * 10)
+
+    def fake_create_guest(datastore_path, name, **kwargs):
+        captured.update(kwargs)
+        _fake_create_on_disk(datastore_path, name, **kwargs)
+
+    monkeypatch.setattr(actions, "create_guest", fake_create_guest)
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms",
+        json={"name": "newvm", "disks": [{"existing_path": str(existing)}]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert captured["disks"] == [{"size": "20G", "directory": None, "existing_path": str(existing)}]
 
 
 def test_create_vm_with_iso(datastore, monkeypatch, tmp_path_factory):
@@ -466,6 +488,43 @@ def test_attach_physical_disk_rejects_in_use_device(datastore, monkeypatch):
     resp = client.post(
         "/api/vms/web1/disks/physical",
         json={"device": "da1"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 409
+
+
+def test_attach_existing_disk_requires_operator_role(datastore, tmp_path_factory):
+    disk_image = tmp_path_factory.mktemp("disks") / "reused.img"
+    disk_image.write_bytes(b"x")
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/vms/web1/disks/existing",
+        json={"path": str(disk_image)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_attach_existing_disk(datastore, tmp_path_factory):
+    disk_image = tmp_path_factory.mktemp("disks") / "reused.img"
+    disk_image.write_bytes(b"x" * 10)
+
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/existing",
+        json={"path": str(disk_image)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_dev"] == "custom"
+    assert resp.json()["config"]["disk0_name"] == str(disk_image)
+
+
+def test_attach_existing_disk_rejects_missing_file(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/existing",
+        json={"path": "/no/such/disk.img"},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409

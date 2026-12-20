@@ -508,6 +508,34 @@ def test_create_guest_multiple_disks_and_custom_directory(tmp_path, monkeypatch,
     assert (other_dir / "newvm-disk1.img").exists()
 
 
+def test_create_guest_attaches_existing_disk(tmp_path, tmp_path_factory):
+    other_dir = tmp_path_factory.mktemp("otherpool")
+    existing = other_dir / "reused.img"
+    existing.write_bytes(b"x" * 10)
+
+    actions.create_guest(
+        tmp_path, "newvm", cpu="2", memory="1G",
+        disks=[{"existing_path": str(existing)}], switch=None, graphics=False,
+    )
+
+    guest_dir = tmp_path / "newvm"
+    conf = (guest_dir / "newvm.conf").read_text()
+    assert 'disk0_type="virtio-blk"' in conf
+    assert 'disk0_dev="custom"' in conf
+    assert f'disk0_name="{existing}"' in conf
+    # Attaching doesn't move or copy it — it's used right where it is.
+    assert not (guest_dir / "reused.img").exists()
+
+
+def test_create_guest_rejects_missing_existing_disk(tmp_path):
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.create_guest(
+            tmp_path, "newvm", cpu="2", memory="1G",
+            disks=[{"existing_path": "/no/such/disk.img"}], switch=None, graphics=False,
+        )
+    assert not (tmp_path / "newvm").exists()
+
+
 def test_create_guest_with_iso_attaches_ahci_cd(tmp_path, tmp_path_factory):
     iso_dir = tmp_path_factory.mktemp("isos")
     iso = iso_dir / "install.iso"
@@ -856,6 +884,46 @@ def test_detach_disk_missing_index_raises(guest):
     datastore_path, _ = guest
     with pytest.raises(actions.VmActionError, match="does not exist"):
         actions.detach_disk(datastore_path, "web1", index=0)
+
+
+def test_attach_existing_disk_appends_next_index(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    disk_image = tmp_path / "reused-disk0.img"
+    disk_image.write_bytes(b"x" * 10)
+
+    disk_name = actions.attach_existing_disk(datastore_path, "web1", disk_path=str(disk_image))
+
+    assert disk_name == "disk0"
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_type="virtio-blk"' in conf
+    assert 'disk0_dev="custom"' in conf
+    assert f'disk0_name="{disk_image}"' in conf
+
+
+def test_attach_existing_disk_rejects_missing_file(guest):
+    datastore_path, _ = guest
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.attach_existing_disk(datastore_path, "web1", disk_path="/no/such/disk.img")
+
+
+def test_attach_existing_disk_missing_guest_raises(tmp_path):
+    disk_image = tmp_path / "disk.img"
+    disk_image.write_bytes(b"x")
+    with pytest.raises(actions.VmActionError, match="not found"):
+        actions.attach_existing_disk(tmp_path, "ghost", disk_path=str(disk_image))
+
+
+def test_attach_existing_disk_detach_leaves_file_alone(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    disk_image = tmp_path / "reused-disk0.img"
+    disk_image.write_bytes(b"x" * 10)
+    actions.attach_existing_disk(datastore_path, "web1", disk_path=str(disk_image))
+
+    actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_name" not in conf
+    assert disk_image.exists()
 
 
 def test_stop_guest_falls_back_to_pgrep_when_pidfile_stale(guest, monkeypatch):

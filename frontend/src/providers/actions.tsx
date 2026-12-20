@@ -123,6 +123,21 @@ export function useVmAction() {
     onError,
   });
 
+  const attachExistingDisk = useMutation({
+    mutationFn: async ({ name, path }: { name: string; path: string }) =>
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/disks/existing", {
+          params: { path: { name } },
+          body: { path },
+        }),
+      ),
+    onSuccess: (_data, { name }) => {
+      invalidateVm(name);
+      message.success("Disk attached");
+    },
+    onError,
+  });
+
   const attachCdrom = useMutation({
     mutationFn: async ({
       name,
@@ -187,6 +202,7 @@ export function useVmAction() {
     restart,
     addDisk,
     attachPhysicalDisk,
+    attachExistingDisk,
     attachCdrom,
     detachDisk,
     addNetwork,
