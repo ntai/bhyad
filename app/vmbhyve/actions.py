@@ -210,7 +210,19 @@ def attach_iso(datastore_path: Path, name: str, *, iso_path: str, boot_first: bo
     bhyve only emits its fw_cfg boot-order file once *any* device has
     one, and a disk left out of that list isn't guaranteed to be
     reachable as a fallback if the ISO doesn't take over for some
-    reason."""
+    reason.
+
+    boot_first also deletes any persisted UEFI NVRAM (uefi-vars.fd) —
+    confirmed empirically that once a guest has booted even once, its
+    cached BootOrder/Boot#### variables take precedence over bhyve's
+    fw_cfg boot-order hint entirely, so a guest that already has NVRAM
+    from a prior boot (before this ISO existed) would silently never try
+    it no matter what bootindex says. Deleting it forces a clean
+    re-scan on the next start (bhyve.py regenerates it from the
+    template, see _resolve_bootrom) — this does throw away any other
+    UEFI variable state (e.g. a manually customized boot order), which
+    is an acceptable tradeoff here since boot_first's whole point is
+    forcing a specific boot order anyway."""
     if not is_valid_name(name):
         raise VmActionError("attach-iso", name, "invalid guest name")
     if not Path(iso_path).is_file():
@@ -235,6 +247,7 @@ def attach_iso(datastore_path: Path, name: str, *, iso_path: str, boot_first: bo
     write_conf_value(conf_file, f"disk{index}_name", iso_path)
     if boot_first:
         write_conf_value(conf_file, f"disk{index}_opts", "bootindex=0")
+        (guest_dir / "uefi-vars.fd").unlink(missing_ok=True)
     return f"disk{index}"
 
 

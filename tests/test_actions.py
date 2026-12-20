@@ -636,6 +636,38 @@ def test_attach_iso_without_boot_first_sets_no_bootindex(guest, tmp_path):
     assert "bootindex" not in conf
 
 
+def test_attach_iso_boot_first_deletes_stale_uefi_vars(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "uefi-vars.fd").write_bytes(b"stale nvram from a prior boot")
+    iso = tmp_path / "netboot.iso"
+    iso.write_bytes(b"x")
+
+    actions.attach_iso(datastore_path, "web1", iso_path=str(iso), boot_first=True)
+
+    assert not (guest_dir / "uefi-vars.fd").exists()
+
+
+def test_attach_iso_boot_first_fine_with_no_existing_uefi_vars(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    iso = tmp_path / "netboot.iso"
+    iso.write_bytes(b"x")
+
+    actions.attach_iso(datastore_path, "web1", iso_path=str(iso), boot_first=True)
+
+    assert not (guest_dir / "uefi-vars.fd").exists()
+
+
+def test_attach_iso_without_boot_first_leaves_uefi_vars_alone(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    (guest_dir / "uefi-vars.fd").write_bytes(b"existing nvram")
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+
+    actions.attach_iso(datastore_path, "web1", iso_path=str(iso))
+
+    assert (guest_dir / "uefi-vars.fd").read_bytes() == b"existing nvram"
+
+
 def test_attach_iso_stacks_on_existing_disks(guest, tmp_path):
     datastore_path, guest_dir = guest
     (guest_dir / "web1.conf").write_text(

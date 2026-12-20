@@ -17,11 +17,13 @@ installed, point bhyad's Settings page ("VNC client" section) at the
 **Simpler alternative, if you don't need the browser link to auto-launch
 it:** `bhyad-vnc-connect.sh` (also in this directory) just runs
 `open -a "TigerVNC Viewer" --args host::port` from the command line —
-no custom scheme, no Gatekeeper prompt, no Info.plist editing. It polls
-until the port is actually accepting connections first, so it's safe to
-run right as you click Start. Use this if you're fine triggering VNC
-yourself (e.g. from a terminal, a keyboard shortcut, or your own script)
-rather than via a link bhyad generates.
+no custom scheme, no Gatekeeper prompt, no Info.plist editing. Run it
+once (`./bhyad-vnc-connect.sh bhyad.home.cleanwinner.com 5900`) and leave
+it running in a terminal: it waits for that port to start accepting
+connections, launches TigerVNC Viewer, waits for the VM to go back down,
+then re-arms — so it picks up every start/restart from then on, not just
+the first one. Ctrl-C to stop. Use this if you're fine triggering VNC
+yourself rather than via a link bhyad generates.
 
 ## Setup (one-time, on your Mac)
 

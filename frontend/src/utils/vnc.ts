@@ -1,6 +1,28 @@
 const VNC_SCHEME_KEY = "vncScheme";
 export const DEFAULT_VNC_SCHEME = "vnc";
 
+const AUTO_OPEN_VNC_KEY = "autoOpenVnc";
+
+/**
+ * Whether starting/restarting a VM should automatically open a VNC
+ * connection (and hold the guest's vCPUs until one connects — see
+ * bhyve.build_plan's wait_for_vnc) — also a per-browser preference, since
+ * whether that's wanted/works well depends on this machine's VNC client,
+ * not on bhyad itself. Defaults on, matching the behavior before this
+ * was made configurable.
+ */
+export function getAutoOpenVnc(): boolean {
+  return localStorage.getItem(AUTO_OPEN_VNC_KEY) !== "false";
+}
+
+export function setAutoOpenVnc(enabled: boolean): void {
+  if (enabled) {
+    localStorage.removeItem(AUTO_OPEN_VNC_KEY);
+  } else {
+    localStorage.setItem(AUTO_OPEN_VNC_KEY, "false");
+  }
+}
+
 /**
  * A per-browser preference, not a server setting — which VNC client ends
  * up opening depends entirely on this machine/OS, not on bhyad itself.

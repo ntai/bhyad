@@ -2,7 +2,7 @@ import { useInvalidate } from "@refinedev/core";
 import { useMutation } from "@tanstack/react-query";
 import { App as AntdApp } from "antd";
 import { apiClient, unwrap } from "./client";
-import { vncUri } from "../utils/vnc";
+import { getAutoOpenVnc, vncUri } from "../utils/vnc";
 
 function errorDetail(err: unknown): string {
   return (err as { detail?: string })?.detail ?? "Request failed";
@@ -29,15 +29,16 @@ export function useVmAction() {
   // registered as that scheme's handler (e.g. TigerVNC Viewer on macOS) —
   // the browser itself prompts for permission the first time, not bhyad.
   //
-  // Both start/restart below always pass wait_for_vnc: true — that holds
-  // the guest's vCPUs until a VNC client actually connects (see
-  // bhyve.build_plan), so this auto-opened link can never lose the race
-  // against the BIOS/boot screen no matter how long the OS takes to
-  // launch the viewer. Only autostart (app/cli.py, run unattended at
-  // boot with no one around to connect) skips this — it calls
-  // actions.start_guest directly, bypassing this API path entirely.
+  // Gated by the "Automatically open VNC" preference (Settings page,
+  // per-browser, defaults on) — start/restart below only pass
+  // wait_for_vnc: true when it's on, since there's no point holding the
+  // guest's vCPUs for a VNC client (see bhyve.build_plan) that nothing
+  // here is actually about to open. Only autostart (app/cli.py, run
+  // unattended at boot with no one around to connect) is unaffected by
+  // this preference either way — it calls actions.start_guest directly,
+  // bypassing this API path entirely.
   const openVnc = (vm: VmWithVnc) => {
-    if (!vm.vnc) return;
+    if (!vm.vnc || !getAutoOpenVnc()) return;
     message.info(`Opening VNC connection to ${vm.name}…`);
     window.location.href = vncUri(vm.vnc.port);
   };
@@ -46,7 +47,7 @@ export function useVmAction() {
     mutationFn: async (name: string) =>
       unwrap(
         await apiClient.POST("/api/vms/{name}/start", {
-          params: { path: { name }, query: { wait_for_vnc: true } },
+          params: { path: { name }, query: { wait_for_vnc: getAutoOpenVnc() } },
         }),
       ),
     onSuccess: (vm, name) => {
@@ -74,7 +75,7 @@ export function useVmAction() {
     mutationFn: async (name: string) =>
       unwrap(
         await apiClient.POST("/api/vms/{name}/restart", {
-          params: { path: { name }, query: { wait_for_vnc: true } },
+          params: { path: { name }, query: { wait_for_vnc: getAutoOpenVnc() } },
         }),
       ),
     onSuccess: (vm, name) => {

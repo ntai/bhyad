@@ -448,7 +448,9 @@ export function VmEditPage() {
         <Typography.Text type="secondary">
           Attached as a new disk — takes effect on the next start. &quot;Boot from this ISO
           first&quot; forces it ahead of existing disks (e.g. a netboot/PXE ISO used to re-image
-          a master disk), without removing them.
+          a master disk), without removing them — this also clears the VM's saved UEFI boot
+          settings (NVRAM), since a VM that's already booted once otherwise keeps ignoring the
+          new boot order.
         </Typography.Text>
       </Modal>
 

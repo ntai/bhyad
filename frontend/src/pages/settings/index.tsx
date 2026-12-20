@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { List } from "@refinedev/antd";
-import { App as AntdApp, Alert, Button, Input, Space, Typography } from "antd";
+import { App as AntdApp, Alert, Button, Input, Space, Switch, Typography } from "antd";
 import {
   CloudDownloadOutlined,
   CloudUploadOutlined,
@@ -13,7 +13,13 @@ import { Link } from "react-router";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
 import { canOperate } from "../../providers/auth";
 import { KEYCLOAK_ACCOUNT_URL } from "../../providers/constants";
-import { DEFAULT_VNC_SCHEME, getVncScheme, setVncScheme } from "../../utils/vnc";
+import {
+  DEFAULT_VNC_SCHEME,
+  getAutoOpenVnc,
+  getVncScheme,
+  setAutoOpenVnc,
+  setVncScheme,
+} from "../../utils/vnc";
 
 export function SettingsPage() {
   const operator = canOperate();
@@ -23,6 +29,7 @@ export function SettingsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { message } = AntdApp.useApp();
   const [vncScheme, setVncSchemeInput] = useState(() => getVncScheme());
+  const [autoOpenVnc, setAutoOpenVncState] = useState(() => getAutoOpenVnc());
 
   return (
     <List title="Settings">
@@ -60,13 +67,33 @@ export function SettingsPage() {
         VNC client
       </Typography.Title>
       <Typography.Paragraph type="secondary">
-        The URL scheme used for "Open VNC" links (e.g. when starting a VM). Defaults to{" "}
-        <code>vnc:</code>, which macOS hands to Screen Sharing — if that doesn't work well for
-        you, point this at a custom scheme registered by a small wrapper app that launches
-        TigerVNC Viewer instead (see <code>deploy/macos/README.md</code> in the bhyad repo).
-        This is a per-browser preference, stored only on this device.
+        Both are per-browser preferences, stored only on this device.
       </Typography.Paragraph>
-      <Space>
+      <Space direction="vertical">
+        <Space>
+          <Switch
+            checked={autoOpenVnc}
+            onChange={(checked) => {
+              setAutoOpenVnc(checked);
+              setAutoOpenVncState(checked);
+            }}
+          />
+          <Typography.Text>Automatically open VNC when starting/restarting a VM</Typography.Text>
+        </Space>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+          While on, bhyad also holds the VM's boot until a VNC client actually connects, so you
+          never miss the BIOS screen — turn this off if you'd rather start VMs without a VNC
+          client popping up, or without the boot waiting on one.
+        </Typography.Paragraph>
+      </Space>
+
+      <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0 }}>
+        The URL scheme used for "Open VNC" links. Defaults to <code>vnc:</code>, which macOS
+        hands to Screen Sharing — if that doesn't work well for you, point this at a custom
+        scheme registered by a small wrapper app that launches TigerVNC Viewer instead (see{" "}
+        <code>deploy/macos/README.md</code> in the bhyad repo).
+      </Typography.Paragraph>
+      <Space style={{ marginTop: 8 }}>
         <Input
           value={vncScheme}
           onChange={(e) => setVncSchemeInput(e.target.value)}
