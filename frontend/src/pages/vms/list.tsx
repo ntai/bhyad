@@ -1,4 +1,4 @@
-import { CreateButton, DeleteButton, EditButton, List, ShowButton, useTable } from "@refinedev/antd";
+import { CreateButton, EditButton, List, ShowButton, useTable } from "@refinedev/antd";
 import { useUpdate } from "@refinedev/core";
 import { Button, Popconfirm, Space, Switch, Table, Tag, Tooltip } from "antd";
 import {
@@ -14,7 +14,6 @@ import { canOperate } from "../../providers/auth";
 import { useSettings } from "../../providers/settings";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
-import { describeDeleteImpact } from "../../utils/deleteVm";
 
 type VmSummary = components["schemas"]["VmSummary"];
 
@@ -110,50 +109,34 @@ export function VmList() {
                 title="Open VNC"
               />
               {operator && (
-                <Popconfirm
-                  title={`Start ${vm.name}?`}
-                  onConfirm={() => start.mutate(vm.name)}
+                <Button
+                  size="small"
+                  icon={<PlayCircleOutlined />}
+                  loading={start.isPending && start.variables === vm.name}
                   disabled={vm.status !== "stopped"}
-                >
-                  <Button
-                    size="small"
-                    icon={<PlayCircleOutlined />}
-                    loading={start.isPending && start.variables === vm.name}
-                    disabled={vm.status !== "stopped"}
-                  />
-                </Popconfirm>
+                  onClick={() => start.mutate(vm.name)}
+                />
               )}
               {operator && (
-                <Popconfirm
-                  title={`Stop ${vm.name}?`}
-                  onConfirm={() => stop.mutate(vm.name)}
+                <Button
+                  size="small"
+                  danger
+                  icon={<StopOutlined />}
+                  loading={stop.isPending && stop.variables === vm.name}
                   disabled={vm.status !== "running"}
-                >
-                  <Button
-                    size="small"
-                    danger
-                    icon={<StopOutlined />}
-                    loading={stop.isPending && stop.variables === vm.name}
-                    disabled={vm.status !== "running"}
-                    title="Stop (graceful)"
-                  />
-                </Popconfirm>
+                  title="Stop (graceful)"
+                  onClick={() => stop.mutate(vm.name)}
+                />
               )}
               {operator && (
-                <Popconfirm
-                  title={`Restart ${vm.name}?`}
-                  description="Graceful ACPI shutdown, then starts back up."
-                  onConfirm={() => restart.mutate(vm.name)}
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  loading={restart.isPending && restart.variables === vm.name}
                   disabled={vm.status !== "running"}
-                >
-                  <Button
-                    size="small"
-                    icon={<ReloadOutlined />}
-                    loading={restart.isPending && restart.variables === vm.name}
-                    disabled={vm.status !== "running"}
-                    title="Restart (soft)"
-                  />
-                </Popconfirm>
+                  title="Restart (soft)"
+                  onClick={() => restart.mutate(vm.name)}
+                />
               )}
               {operator && (
                 <Popconfirm
@@ -171,20 +154,6 @@ export function VmList() {
                     title="Power off (hard)"
                   />
                 </Popconfirm>
-              )}
-              {operator && (
-                <DeleteButton
-                  hideText
-                  size="small"
-                  resource="vms"
-                  recordItemId={vm.name}
-                  disabled={vm.status === "running"}
-                  confirmTitle={
-                    vm.status === "running"
-                      ? "Stop the VM first — can't delete a running VM"
-                      : describeDeleteImpact(vm.disks)
-                  }
-                />
               )}
             </Space>
           )}

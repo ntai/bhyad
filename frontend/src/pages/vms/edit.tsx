@@ -131,29 +131,35 @@ export function VmEditPage() {
         <Space align="center" style={{ marginBottom: 16 }}>
           <Tag color={running ? "green" : "default"}>{vm.status}</Tag>
           {operator && !running && (
-            <Popconfirm title={`Start ${vm.name}?`} onConfirm={() => start.mutate(vm.name)}>
-              <Button size="small" icon={<PlayCircleOutlined />} loading={start.isPending}>
-                Start
-              </Button>
-            </Popconfirm>
-          )}
-          {operator && running && (
-            <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
-              <Button size="small" danger icon={<StopOutlined />} loading={stop.isPending}>
-                Stop
-              </Button>
-            </Popconfirm>
-          )}
-          {operator && running && (
-            <Popconfirm
-              title={`Restart ${vm.name}?`}
-              description="Graceful ACPI shutdown, then starts back up."
-              onConfirm={() => restart.mutate(vm.name)}
+            <Button
+              size="small"
+              icon={<PlayCircleOutlined />}
+              loading={start.isPending}
+              onClick={() => start.mutate(vm.name)}
             >
-              <Button size="small" icon={<ReloadOutlined />} loading={restart.isPending}>
-                Restart
-              </Button>
-            </Popconfirm>
+              Start
+            </Button>
+          )}
+          {operator && running && (
+            <Button
+              size="small"
+              danger
+              icon={<StopOutlined />}
+              loading={stop.isPending}
+              onClick={() => stop.mutate(vm.name)}
+            >
+              Stop
+            </Button>
+          )}
+          {operator && running && (
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={restart.isPending}
+              onClick={() => restart.mutate(vm.name)}
+            >
+              Restart
+            </Button>
           )}
           {operator && running && (
             <Popconfirm
