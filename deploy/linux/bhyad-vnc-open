@@ -1,0 +1,18 @@
+#!/bin/sh
+# Usage: bhyad-vnc-open vnc://host:port   (or bhyad-vnc://host:port)
+#
+# URL handler target: strips the scheme and launches TigerVNC at the
+# host. "host::port" is TigerVNC's own syntax for a literal TCP port
+# (a single colon means display number N, i.e. port 5900+N).
+set -eu
+
+url="${1:?usage: bhyad-vnc-open <vnc://host[:port]>}"
+hp="${url#*://}"
+hp="${hp%%/*}"
+
+case "$hp" in
+    *:*) target="${hp%%:*}::${hp#*:}" ;;
+    *)   target="$hp" ;;
+esac
+
+exec vncviewer "$target"
