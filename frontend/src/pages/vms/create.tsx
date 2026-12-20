@@ -11,10 +11,11 @@ import { useSwitches } from "../../providers/switches";
 import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
-import { DirectoryPicker } from "../../components/directory-picker";
+import { DirectoryPicker, splitPath } from "../../components/directory-picker";
 
 type VmCreate = components["schemas"]["VmCreate"];
 type VmSummary = components["schemas"]["VmSummary"];
+type DiskSpec = components["schemas"]["DiskSpec"];
 
 export function VmCreatePage() {
   const { formProps, saveButtonProps } = useForm<VmCreate>({ resource: "vms" });
@@ -40,7 +41,24 @@ export function VmCreatePage() {
   // The Select's value is already a resolved path (see its options below).
   const vmDir = datastoreValue ?? vmDirPaths[0];
   const vmConfigDir = vmDir ? `${vmDir}/${nameValue || "<name>"}` : undefined;
-  const directoryPlaceholder = vmDir ? `in VM directory (${vmDir})` : "in VM directory";
+  const diskPathPlaceholder = vmDir ? `auto-named in ${vmDir} if left blank` : "auto-named if left blank";
+
+  // The disk-path picker returns one combined path; VmCreate's DiskSpec
+  // still wants it split into directory + filename. Loosely typed since
+  // the raw form values carry the picker's transient "diskPath" field,
+  // which isn't part of VmCreate itself.
+  const handleFinish = (values: Record<string, unknown>) => {
+    const disks = (values.disks as Array<DiskSpec & { diskPath?: string }> | undefined) ?? [];
+    const vmCreate: VmCreate = {
+      ...values,
+      disks: disks.map(({ diskPath, ...disk }) => {
+        if (disk.existing_path || !diskPath) return disk;
+        const { dir, base } = splitPath(diskPath);
+        return { ...disk, directory: dir, filename: base };
+      }),
+    } as VmCreate;
+    formProps.onFinish?.(vmCreate);
+  };
   const cpuOptions = Array.from({ length: host?.cpu_count ?? 0 }, (_, i) => {
     const n = String(i + 1);
     return { value: n, label: n };
@@ -68,7 +86,7 @@ export function VmCreatePage() {
 
   return (
     <Create title="Create VM" saveButtonProps={saveButtonProps}>
-      <Form {...formProps} layout="vertical">
+      <Form {...formProps} onFinish={handleFinish} layout="vertical">
         <Form.Item
           label="Name"
           name="name"
@@ -134,8 +152,7 @@ export function VmCreatePage() {
                     });
                     formProps.form?.setFieldValue(["disks", field.name, "existing_path"], undefined);
                     formProps.form?.setFieldValue(["disks", field.name, "size"], "20G");
-                    formProps.form?.setFieldValue(["disks", field.name, "directory"], undefined);
-                    formProps.form?.setFieldValue(["disks", field.name, "filename"], undefined);
+                    formProps.form?.setFieldValue(["disks", field.name, "diskPath"], undefined);
                   };
                   return (
                     <Space key={field.key} align="baseline" style={{ display: "flex", marginBottom: 8 }}>
@@ -163,19 +180,13 @@ export function VmCreatePage() {
                           >
                             <DiskSizeInput />
                           </Form.Item>
-                          <Form.Item name={[field.name, "directory"]} noStyle>
+                          <Form.Item name={[field.name, "diskPath"]} noStyle>
                             <DirectoryPicker
-                              placeholder={directoryPlaceholder}
+                              saveFile
+                              placeholder={diskPathPlaceholder}
                               defaultPath={vmDir}
-                              style={{ width: 320 }}
+                              style={{ width: 420 }}
                             />
-                          </Form.Item>
-                          <Form.Item
-                            name={[field.name, "filename"]}
-                            rules={[{ pattern: /^[^/]+$/, message: "no \"/\"" }]}
-                            noStyle
-                          >
-                            <Input placeholder="filename (auto-named if blank)" style={{ width: 220 }} />
                           </Form.Item>
                         </>
                       )}

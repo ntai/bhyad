@@ -37,7 +37,7 @@ import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../.
 import { describeDeleteImpact } from "../../utils/deleteVm";
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
-import { DirectoryPicker } from "../../components/directory-picker";
+import { DirectoryPicker, splitPath } from "../../components/directory-picker";
 
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
@@ -85,7 +85,7 @@ export function VmEditPage() {
   }));
 
   const [diskModalOpen, setDiskModalOpen] = useState(false);
-  const [diskForm] = Form.useForm<{ size: string; directory?: string; filename?: string }>();
+  const [diskForm] = Form.useForm<{ size: string; diskPath?: string }>();
   const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [existingDiskModalOpen, setExistingDiskModalOpen] = useState(false);
@@ -346,8 +346,15 @@ export function VmEditPage() {
         okText="Add disk"
         okButtonProps={{ loading: addDisk.isPending }}
         onOk={async () => {
-          const { size, directory, filename } = await diskForm.validateFields();
+          const { size, diskPath } = await diskForm.validateFields();
           if (!vm) return;
+          let directory: string | undefined;
+          let filename: string | undefined;
+          if (diskPath) {
+            const { dir, base } = splitPath(diskPath);
+            directory = dir === vmConfigDir ? undefined : dir;
+            filename = base;
+          }
           addDisk.mutate(
             { name: vm.name, size, directory, filename },
             {
@@ -367,18 +374,12 @@ export function VmEditPage() {
           >
             <DiskSizeInput />
           </Form.Item>
-          <Form.Item label="Location" name="directory">
+          <Form.Item label="Location" name="diskPath">
             <DirectoryPicker
-              placeholder={vmConfigDir ? `in VM directory (${vmConfigDir})` : "in VM directory"}
+              saveFile
+              placeholder={vmConfigDir ? `auto-named in ${vmConfigDir} if left blank` : "auto-named if left blank"}
               defaultPath={vmConfigDir}
             />
-          </Form.Item>
-          <Form.Item
-            label="Filename"
-            name="filename"
-            rules={[{ pattern: /^[^/]+$/, message: "no \"/\"" }]}
-          >
-            <Input placeholder="auto-named if left blank" />
           </Form.Item>
         </Form>
         <Typography.Text type="secondary">

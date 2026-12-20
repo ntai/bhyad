@@ -12,6 +12,15 @@ function errorDetail(err: unknown): string {
   return (err as { detail?: string })?.detail ?? "Can't read this directory";
 }
 
+export function splitPath(path: string): { dir: string; base: string } {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? { dir: path.slice(0, idx), base: path.slice(idx + 1) } : { dir: "/", base: path.slice(1) };
+}
+
+function joinPath(dir: string, base: string): string {
+  return dir.endsWith("/") ? `${dir}${base}` : `${dir}/${base}`;
+}
+
 export function DirectoryPicker(props: {
   value?: string;
   onChange?: (value: string | undefined) => void;
@@ -24,15 +33,24 @@ export function DirectoryPicker(props: {
   // directory — the listing also shows files, clicking one selects it
   // immediately rather than navigating into it.
   pickFiles?: boolean;
+  // "Save As"-style: pick a file's full path — a folder browser plus a
+  // separate "File name" field at the bottom, combined into one path on
+  // Save, same layout a native save dialog uses. The file doesn't need to
+  // exist yet. Mutually exclusive with pickFiles.
+  saveFile?: boolean;
   style?: React.CSSProperties;
 }) {
-  const { value, onChange, placeholder, defaultPath, pickFiles, style } = props;
+  const { value, onChange, placeholder, defaultPath, pickFiles, saveFile, style } = props;
   const [open, setOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState("/");
   const [pathInput, setPathInput] = useState("/");
+  const [filenameInput, setFilenameInput] = useState("");
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
-  const { data, isLoading, error } = useBrowseDirectory(open ? browsePath : undefined, pickFiles);
+  const { data, isLoading, error } = useBrowseDirectory(
+    open ? browsePath : undefined,
+    pickFiles || saveFile,
+  );
   const createDirectory = useCreateDirectory();
 
   // Keep the editable path field in sync with where clicking through
@@ -49,6 +67,11 @@ export function DirectoryPicker(props: {
   const selectPath = (path: string) => {
     onChange?.(path);
     setOpen(false);
+  };
+
+  const confirmSave = () => {
+    if (!filenameInput) return;
+    selectPath(joinPath(pathInput || browsePath, filenameInput));
   };
 
   const submitNewFolder = () => {
@@ -76,20 +99,26 @@ export function DirectoryPicker(props: {
         <Button
           icon={<FolderOpenOutlined />}
           onClick={() => {
-            const start = value?.startsWith("/") ? value : defaultPath ?? "/";
+            const hasValue = value?.startsWith("/");
+            // saveFile always browses a directory — split an existing
+            // value into the folder to open and the name to prefill.
+            const { dir, base } = hasValue ? splitPath(value!) : { dir: defaultPath ?? "/", base: "" };
+            const start = saveFile || !hasValue ? dir : value!;
             setBrowsePath(start);
             setPathInput(start);
+            setFilenameInput(saveFile ? base : "");
             setNewFolderOpen(false);
             setOpen(true);
           }}
         />
       </Space.Compact>
       <Modal
-        title={pickFiles ? "Choose a disk image" : "Choose a directory"}
+        title={saveFile ? "Choose a location" : pickFiles ? "Choose a disk image" : "Choose a directory"}
         open={open}
         onCancel={() => setOpen(false)}
-        onOk={() => selectPath(pathInput || browsePath)}
-        okText={pickFiles ? "Use this path" : "Select this folder"}
+        onOk={saveFile ? confirmSave : () => selectPath(pathInput || browsePath)}
+        okText={saveFile ? "Save" : pickFiles ? "Use this path" : "Select this folder"}
+        okButtonProps={saveFile ? { disabled: !filenameInput } : undefined}
         // Fixed-size dialog with a native-style resize handle (bottom-right
         // corner) — a real file chooser doesn't grow/shrink with its
         // contents, and the browser's own `resize` CSS gives drag-to-resize
@@ -161,7 +190,11 @@ export function DirectoryPicker(props: {
               renderItem={(entry) => (
                 <List.Item
                   style={{ cursor: "pointer" }}
-                  onClick={() => (entry.is_dir ? setBrowsePath(entry.path) : selectPath(entry.path))}
+                  onClick={() => {
+                    if (entry.is_dir) setBrowsePath(entry.path);
+                    else if (saveFile) setFilenameInput(entry.name);
+                    else selectPath(entry.path);
+                  }}
                 >
                   {entry.is_dir ? (
                     <FolderOutlined style={{ marginRight: 8 }} />
@@ -174,6 +207,18 @@ export function DirectoryPicker(props: {
             />
           )}
         </div>
+        {saveFile && (
+          <div style={{ display: "flex", gap: 8, marginTop: 8, flexShrink: 0, alignItems: "center" }}>
+            <Typography.Text style={{ flexShrink: 0 }}>File name:</Typography.Text>
+            <Input
+              autoFocus
+              value={filenameInput}
+              onChange={(e) => setFilenameInput(e.target.value)}
+              onPressEnter={confirmSave}
+              style={{ flex: 1 }}
+            />
+          </div>
+        )}
       </Modal>
     </>
   );
