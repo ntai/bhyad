@@ -66,8 +66,32 @@ export function DirectoryPicker(props: {
           setOpen(false);
         }}
         okText="Select this folder"
+        // Fixed-size dialog with a native-style resize handle (bottom-right
+        // corner) — a real file chooser doesn't grow/shrink with its
+        // contents, and the browser's own `resize` CSS gives drag-to-resize
+        // for free, no extra library needed. The body below fills whatever
+        // height the user leaves it at, scrolling its own contents rather
+        // than letting the dialog itself grow.
+        styles={{
+          content: {
+            display: "flex",
+            flexDirection: "column",
+            width: 640,
+            height: 480,
+            minWidth: 420,
+            minHeight: 320,
+            resize: "both",
+            overflow: "hidden",
+          },
+          body: {
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+          },
+        }}
       >
-        <Space style={{ marginBottom: 8 }}>
+        <Space style={{ marginBottom: 8, flexShrink: 0 }}>
           <Button disabled={!data?.parent} onClick={() => data?.parent && setBrowsePath(data.parent)}>
             Up
           </Button>
@@ -77,7 +101,7 @@ export function DirectoryPicker(props: {
           </Button>
         </Space>
         {newFolderOpen && (
-          <Space.Compact style={{ display: "flex", marginBottom: 8 }}>
+          <Space.Compact style={{ display: "flex", marginBottom: 8, flexShrink: 0 }}>
             <Input
               autoFocus
               placeholder="Folder name"
@@ -96,22 +120,23 @@ export function DirectoryPicker(props: {
             <Button onClick={() => setNewFolderOpen(false)}>Cancel</Button>
           </Space.Compact>
         )}
-        {error ? (
-          <Typography.Text type="danger">{errorDetail(error)}</Typography.Text>
-        ) : (
-          <List
-            size="small"
-            loading={isLoading}
-            dataSource={data?.entries}
-            style={{ maxHeight: 320, overflow: "auto" }}
-            renderItem={(entry) => (
-              <List.Item style={{ cursor: "pointer" }} onClick={() => setBrowsePath(entry.path)}>
-                <FolderOutlined style={{ marginRight: 8 }} />
-                {entry.name}
-              </List.Item>
-            )}
-          />
-        )}
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+          {error ? (
+            <Typography.Text type="danger">{errorDetail(error)}</Typography.Text>
+          ) : (
+            <List
+              size="small"
+              loading={isLoading}
+              dataSource={data?.entries}
+              renderItem={(entry) => (
+                <List.Item style={{ cursor: "pointer" }} onClick={() => setBrowsePath(entry.path)}>
+                  <FolderOutlined style={{ marginRight: 8 }} />
+                  {entry.name}
+                </List.Item>
+              )}
+            />
+          )}
+        </div>
       </Modal>
     </>
   );
