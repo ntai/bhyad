@@ -45,6 +45,14 @@ bhyad_prestart()
 
 bhyad_poststop()
 {
+	# Guests are long-lived bhyve processes independent of this API
+	# service — stopping/restarting bhyad itself must never touch them.
+	# Only actually power them off when this is a real host shutdown:
+	# rc.shutdown invokes every "KEYWORD: shutdown" script as
+	# "faststop" (see /etc/rc.shutdown), and rc.subr sets rc_fast=yes
+	# for that specific case (see /etc/rc.subr) — a plain `service
+	# bhyad stop`/`restart` leaves rc_fast unset, so it skips this.
+	[ -n "$rc_fast" ] || return 0
 	cd "${bhyad_dir}" || return 0
 	"${bhyad_python}" -m app.cli stopall >>"${bhyad_log}" 2>&1
 }
