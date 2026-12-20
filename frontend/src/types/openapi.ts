@@ -1478,7 +1478,9 @@ export interface operations {
     };
     detach_disk_api_vms__name__disks__index__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                delete_file?: boolean;
+            };
             header?: never;
             path: {
                 name: string;

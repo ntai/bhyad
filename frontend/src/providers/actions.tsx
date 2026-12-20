@@ -164,10 +164,18 @@ export function useVmAction() {
   });
 
   const detachDisk = useMutation({
-    mutationFn: async ({ name, index }: { name: string; index: number }) =>
+    mutationFn: async ({
+      name,
+      index,
+      deleteFile,
+    }: {
+      name: string;
+      index: number;
+      deleteFile?: boolean;
+    }) =>
       unwrap(
         await apiClient.DELETE("/api/vms/{name}/disks/{index}", {
-          params: { path: { name, index } },
+          params: { path: { name, index }, query: { delete_file: deleteFile ?? false } },
         }),
       ),
     onSuccess: (_data, { name }) => invalidateVm(name),

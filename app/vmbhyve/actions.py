@@ -334,16 +334,22 @@ def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> 
     return f"disk{index}"
 
 
-def detach_disk(datastore_path: Path, name: str, *, index: int) -> None:
+def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: bool = False) -> None:
     """Remove disk{index} from a guest's .conf. Only the highest-numbered
     disk can be detached — bhyve.py's disk loop assumes disk0, disk1, ...
     are contiguous, so removing one from the middle would need the rest
     renumbered; simplest to just require detaching in reverse order.
 
-    A bhyad-allocated sparse file (add_disk's disk_dev="file"/unset) is
-    deleted too. An attached ISO or any other disk_dev="custom" path is
-    left alone — it doesn't belong to this guest (an ISO repo file, or a
-    raw passthrough device like immich's), only the .conf entry is ours."""
+    delete_file additionally deletes the underlying file — but only for a
+    bhyad-allocated sparse file (add_disk's disk_dev="file"/unset); any
+    disk_dev="custom" path is always left alone regardless, since that's
+    never bhyad's to delete on its own say-so (an ISO repo file, a raw
+    passthrough device like immich's, or an existing disk the caller
+    explicitly chose to attach as-is via attach_existing_disk) — only the
+    .conf entry is ours there. Detach and Delete are deliberately two
+    separate, explicit actions rather than one inferring the other: a
+    plain detach (delete_file=False) never touches the file, keeping it
+    around to reattach later."""
     if not is_valid_name(name):
         raise VmActionError("detach-disk", name, "invalid guest name")
 
@@ -367,7 +373,7 @@ def detach_disk(datastore_path: Path, name: str, *, index: int) -> None:
         if key in config:
             remove_conf_value(conf_file, key)
 
-    if disk_dev != "custom" and disk_name:
+    if delete_file and disk_dev != "custom" and disk_name:
         (guest_dir / disk_name).unlink(missing_ok=True)
 
 

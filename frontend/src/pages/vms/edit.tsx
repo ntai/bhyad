@@ -261,19 +261,40 @@ export function VmEditPage() {
                 </Button>
               )}
               {disk.index === lastDiskIndex && (
-                <Popconfirm
-                  title={`Detach disk${disk.index}?`}
-                  description={
-                    disk.dev === "custom"
-                      ? "This just detaches it — the underlying file isn't touched."
-                      : "This deletes the underlying disk image file."
-                  }
-                  onConfirm={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
-                >
-                  <Button size="small" danger loading={detachDisk.isPending}>
+                <>
+                  <Button
+                    size="small"
+                    loading={
+                      detachDisk.isPending &&
+                      detachDisk.variables?.index === disk.index &&
+                      !detachDisk.variables?.deleteFile
+                    }
+                    onClick={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
+                  >
                     Detach
                   </Button>
-                </Popconfirm>
+                  {disk.dev !== "custom" && (
+                    <Popconfirm
+                      title={`Delete disk${disk.index}?`}
+                      description="Deletes the underlying disk image file — this can't be undone."
+                      onConfirm={() =>
+                        vm && detachDisk.mutate({ name: vm.name, index: disk.index, deleteFile: true })
+                      }
+                    >
+                      <Button
+                        size="small"
+                        danger
+                        loading={
+                          detachDisk.isPending &&
+                          detachDisk.variables?.index === disk.index &&
+                          detachDisk.variables?.deleteFile
+                        }
+                      >
+                        Delete
+                      </Button>
+                    </Popconfirm>
+                  )}
+                </>
               )}
             </Space>
           )}

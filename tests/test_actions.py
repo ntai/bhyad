@@ -898,7 +898,7 @@ def test_attach_iso_stacks_on_existing_disks(guest, tmp_path):
     assert disk == "disk1"
 
 
-def test_detach_disk_removes_bhyad_owned_file(guest):
+def test_detach_disk_keeps_file_by_default(guest):
     datastore_path, guest_dir = guest
     (guest_dir / "disk0.img").write_bytes(b"x" * 10)
     (guest_dir / "web1.conf").write_text(
@@ -906,6 +906,21 @@ def test_detach_disk_removes_bhyad_owned_file(guest):
     )
 
     actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_type" not in conf
+    assert "disk0_name" not in conf
+    assert (guest_dir / "disk0.img").exists()
+
+
+def test_detach_disk_delete_file_removes_bhyad_owned_file(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "disk0.img").write_bytes(b"x" * 10)
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
 
     conf = (guest_dir / "web1.conf").read_text()
     assert "disk0_type" not in conf
@@ -923,6 +938,26 @@ def test_detach_disk_leaves_custom_dev_file_alone(guest, tmp_path):
     )
 
     actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_name" not in conf
+    assert iso.exists()
+
+
+def test_detach_disk_delete_file_still_leaves_custom_dev_file_alone(guest, tmp_path):
+    # delete_file only ever applies to a bhyad-allocated sparse file — an
+    # ISO, a physical passthrough device, or an existing disk the caller
+    # chose to attach as-is are never bhyad's to delete, no matter which
+    # button was clicked.
+    datastore_path, guest_dir = guest
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + f'disk0_type="ahci-cd"\ndisk0_dev="custom"\ndisk0_name="{iso}"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
 
     conf = (guest_dir / "web1.conf").read_text()
     assert "disk0_name" not in conf

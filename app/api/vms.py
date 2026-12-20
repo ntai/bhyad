@@ -238,13 +238,14 @@ def attach_cdrom(
 def detach_disk(
     name: str,
     index: int,
+    delete_file: bool = False,
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
     try:
-        actions.detach_disk(datastore_path, name, index=index)
+        actions.detach_disk(datastore_path, name, index=index, delete_file=delete_file)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(datastore_path, name)

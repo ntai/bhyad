@@ -613,10 +613,31 @@ def test_detach_disk_requires_operator_role(datastore):
 
 
 def test_detach_disk(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "detach_disk", lambda datastore_path, name, **kwargs: None)
+    captured = {}
+
+    def fake_detach(datastore_path, name, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(actions, "detach_disk", fake_detach)
     token = make_token(["vm-operator"])
     resp = client.delete("/api/vms/web1/disks/0", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
+    assert captured == {"index": 0, "delete_file": False}
+
+
+def test_detach_disk_with_delete_file(datastore, monkeypatch):
+    captured = {}
+
+    def fake_detach(datastore_path, name, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(actions, "detach_disk", fake_detach)
+    token = make_token(["vm-operator"])
+    resp = client.delete(
+        "/api/vms/web1/disks/0", params={"delete_file": "true"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    assert captured == {"index": 0, "delete_file": True}
 
 
 def test_detach_disk_not_found_vm(datastore):
