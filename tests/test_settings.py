@@ -5,8 +5,9 @@ from fastapi.testclient import TestClient
 
 from app.db import get_session_factory
 from app.main import app
+from app.storage import guests as storage_guests
 from app.storage import settings as settings_storage
-from tests.conftest import make_token
+from tests.conftest import insert_guest, make_token
 
 client = TestClient(app)
 
@@ -29,35 +30,26 @@ def test_get_and_set_setting(session):
     assert settings_storage.get_setting(session, "vm_dir") == "/other"
 
 
-def test_autostart_add_and_remove(session):
-    assert settings_storage.get_autostart_names(session) == []
-    settings_storage.set_autostart(session, "web1", True)
-    settings_storage.set_autostart(session, "web2", True)
-    assert settings_storage.get_autostart_names(session) == ["web1", "web2"]
-    settings_storage.set_autostart(session, "web1", False)
-    assert settings_storage.get_autostart_names(session) == ["web2"]
-
-
-def test_autostart_enable_idempotent(session):
-    settings_storage.set_autostart(session, "web1", True)
-    settings_storage.set_autostart(session, "web1", True)
-    assert settings_storage.get_autostart_names(session) == ["web1"]
-
-
 def test_import_from_rc_conf_requires_vm_dir(session, monkeypatch):
     monkeypatch.setattr(settings_storage, "_sysrc_get", lambda name: None)
     with pytest.raises(settings_storage.SettingsError, match="vm_dir is not set"):
         settings_storage.import_from_rc_conf(session)
 
 
-def test_import_from_rc_conf(session, monkeypatch):
+def test_import_from_rc_conf(session, monkeypatch, tmp_path):
+    # vm_list's names only become autostart=True on guests that already
+    # have a database row (i.e. already imported from their own .conf —
+    # see app/vmbhyve/migration.py) — "web2" here stands in for a
+    # plain-vm-bhyve host's guest not yet imported, skipped rather than
+    # failing the whole import.
+    insert_guest(session, "web1", datastore_path=tmp_path)
     monkeypatch.setattr(
         settings_storage, "_sysrc_get", lambda name: {"vm_dir": "/vm", "vm_list": "web1 web2"}.get(name)
     )
     result = settings_storage.import_from_rc_conf(session)
     assert result == {"vm_dir": "/vm", "vm_list": "web1 web2"}
     assert settings_storage.get_vm_dirs(session) == ["/vm"]
-    assert settings_storage.get_autostart_names(session) == ["web1", "web2"]
+    assert storage_guests.list_autostart_names(session) == ["web1"]
 
 
 def test_vm_dirs_add_and_remove(session):
@@ -80,9 +72,10 @@ def test_export_to_rc_conf_requires_vm_dir(session):
         settings_storage.export_to_rc_conf(session)
 
 
-def test_export_to_rc_conf(session, monkeypatch):
+def test_export_to_rc_conf(session, monkeypatch, tmp_path):
     settings_storage.add_vm_dir(session, "/vm")
-    settings_storage.set_autostart(session, "web1", True)
+    insert_guest(session, "web1", datastore_path=tmp_path)
+    storage_guests.set_autostart(session, "web1", True)
     calls = []
     monkeypatch.setattr(settings_storage, "_sysrc_set", lambda name, value: calls.append((name, value)))
 

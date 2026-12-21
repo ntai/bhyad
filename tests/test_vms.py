@@ -7,23 +7,22 @@ from fastapi.testclient import TestClient
 
 from app import auth
 from app.api import vms as vms_module
-from app.config import Settings
 from app.db import get_session_factory
+from app.models import GuestDisk, GuestNetwork, GuestRecord
 from app.main import app
+from app.storage import guests as storage_guests
 from app.storage import isos
 from app.vmbhyve import actions
-from tests.conftest import make_token
+from tests.conftest import insert_guest, make_token
 
 client = TestClient(app)
 
 
 @pytest.fixture
-def datastore(tmp_path, monkeypatch):
+def datastore(tmp_path, monkeypatch, db_session):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'guest="web1"\ncpu="2"\nmemory="1G"\nloader="uefi"\n'
-    )
+    insert_guest(db_session, "web1", datastore_path=tmp_path)
     fake_settings = dataclasses.replace(auth._settings, datastore_paths=[tmp_path])
     monkeypatch.setattr(vms_module, "get_settings", lambda: fake_settings)
     return tmp_path
@@ -49,25 +48,27 @@ def test_list_vms(datastore):
     ]
 
 
-def test_list_vms_shows_switches(datastore):
-    guest_dir = datastore / "web1"
-    (guest_dir / "web1.conf").write_text(
-        'guest="web1"\ncpu="2"\nmemory="1G"\nloader="uefi"\n'
-        'network0_type="virtio-net"\nnetwork0_switch="public"\n'
-        'network1_type="virtio-net"\nnetwork1_switch="dmz"\n'
+def test_list_vms_shows_switches(datastore, db_session):
+    db_session.add_all(
+        [
+            GuestNetwork(guest_name="web1", network_index=0, type="virtio-net", switch="public"),
+            GuestNetwork(guest_name="web1", network_index=1, type="virtio-net", switch="dmz"),
+        ]
     )
+    db_session.commit()
     token = make_token(["vm-viewer"])
     resp = client.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()[0]["switches"] == ["public", "dmz"]
 
 
-def test_get_vm_shows_network_detail(datastore):
-    guest_dir = datastore / "web1"
-    (guest_dir / "web1.conf").write_text(
-        'guest="web1"\ncpu="2"\nmemory="1G"\nloader="uefi"\n'
-        'network0_type="virtio-net"\nnetwork0_switch="public"\nnetwork0_mac="58:9c:fc:00:00:01"\n'
+def test_get_vm_shows_network_detail(datastore, db_session):
+    db_session.add(
+        GuestNetwork(
+            guest_name="web1", network_index=0, type="virtio-net", switch="public", mac="58:9c:fc:00:00:01"
+        )
     )
+    db_session.commit()
     token = make_token(["vm-viewer"])
     resp = client.get("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
@@ -90,9 +91,9 @@ def test_create_vm_requires_operator_role(datastore):
     assert resp.status_code == 403
 
 
-def _fake_create_on_disk(datastore_path, name, **kwargs):
+def _fake_create_on_disk(session, datastore_path, name, **kwargs):
     (datastore_path / name).mkdir()
-    (datastore_path / name / f"{name}.conf").write_text('cpu="2"\nmemory="2G"\nloader="uefi"\n')
+    insert_guest(session, name, datastore_path=datastore_path, cpu="2", memory="2G")
 
 
 def test_create_vm(datastore, monkeypatch):
@@ -115,7 +116,7 @@ def test_create_vm_rejects_invalid_name(datastore):
 
 
 def test_create_vm_conflict(datastore, monkeypatch):
-    def raise_conflict(datastore_path, name, **kwargs):
+    def raise_conflict(session, datastore_path, name, **kwargs):
         raise actions.VmActionError("create", name, "already exists")
 
     monkeypatch.setattr(actions, "create_guest", raise_conflict)
@@ -127,22 +128,22 @@ def test_create_vm_conflict(datastore, monkeypatch):
 
 
 @pytest.fixture
-def two_datastores(tmp_path_factory, monkeypatch):
+def two_datastores(tmp_path_factory, monkeypatch, db_session):
     ds1 = tmp_path_factory.mktemp("ds1")
     ds2 = tmp_path_factory.mktemp("ds2")
     guest_dir = ds1 / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text('guest="web1"\ncpu="2"\nmemory="1G"\nloader="uefi"\n')
+    insert_guest(db_session, "web1", datastore_path=ds1)
     fake_settings = dataclasses.replace(auth._settings, datastore_paths=[ds1, ds2])
     monkeypatch.setattr(vms_module, "get_settings", lambda: fake_settings)
     return ds1, ds2
 
 
-def test_list_vms_aggregates_across_datastores(two_datastores):
+def test_list_vms_aggregates_across_datastores(two_datastores, db_session):
     ds1, ds2 = two_datastores
     guest_dir = ds2 / "web2"
     guest_dir.mkdir()
-    (guest_dir / "web2.conf").write_text('cpu="4"\nmemory="2G"\nloader="uefi"\n')
+    insert_guest(db_session, "web2", datastore_path=ds2, cpu="4", memory="2G")
 
     token = make_token(["vm-viewer"])
     resp = client.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
@@ -191,7 +192,8 @@ def test_create_vm_rejects_unconfigured_datastore(two_datastores):
 
 def test_create_vm_rejects_name_already_used_in_other_datastore(two_datastores):
     # "web1" already exists in ds1 — even targeting ds2 should be a conflict,
-    # since guest names must be unique across every configured datastore.
+    # since guest names are globally unique (the guests table's own
+    # primary key).
     _ds1, ds2 = two_datastores
     token = make_token(["vm-operator"])
     resp = client.post(
@@ -202,32 +204,30 @@ def test_create_vm_rejects_name_already_used_in_other_datastore(two_datastores):
     assert resp.status_code == 409
 
 
-def test_action_on_guest_in_second_datastore_resolves_correct_path(two_datastores, monkeypatch):
+def test_action_on_guest_in_second_datastore_resolves_correct_path(two_datastores, db_session, monkeypatch):
     ds1, ds2 = two_datastores
     guest_dir = ds2 / "web2"
     guest_dir.mkdir()
-    (guest_dir / "web2.conf").write_text('cpu="2"\nmemory="1G"\nloader="uefi"\n')
+    insert_guest(db_session, "web2", datastore_path=ds2)
 
     captured = {}
     monkeypatch.setattr(
-        actions,
-        "start_guest",
-        lambda datastore_path, name, **kwargs: captured.update(path=datastore_path),
+        actions, "start_guest", lambda session, name, **kwargs: captured.update(name=name)
     )
 
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web2/start", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
-    assert captured["path"] == ds2
+    assert captured["name"] == "web2"
 
 
 def test_create_vm_with_multiple_disks(datastore, monkeypatch, tmp_path_factory):
     captured = {}
     other_dir = tmp_path_factory.mktemp("otherpool")
 
-    def fake_create_guest(datastore_path, name, **kwargs):
+    def fake_create_guest(session, datastore_path, name, **kwargs):
         captured.update(kwargs)
-        _fake_create_on_disk(datastore_path, name, **kwargs)
+        _fake_create_on_disk(session, datastore_path, name, **kwargs)
 
     monkeypatch.setattr(actions, "create_guest", fake_create_guest)
 
@@ -254,9 +254,9 @@ def test_create_vm_accepts_unregistered_disk_directory(datastore, monkeypatch, t
     captured = {}
     other_dir = tmp_path_factory.mktemp("unregistered")
 
-    def fake_create_guest(datastore_path, name, **kwargs):
+    def fake_create_guest(session, datastore_path, name, **kwargs):
         captured.update(kwargs)
-        _fake_create_on_disk(datastore_path, name, **kwargs)
+        _fake_create_on_disk(session, datastore_path, name, **kwargs)
 
     monkeypatch.setattr(actions, "create_guest", fake_create_guest)
 
@@ -288,9 +288,9 @@ def test_create_vm_with_existing_disk(datastore, monkeypatch, tmp_path_factory):
     existing = other_dir / "reused.img"
     existing.write_bytes(b"x" * 10)
 
-    def fake_create_guest(datastore_path, name, **kwargs):
+    def fake_create_guest(session, datastore_path, name, **kwargs):
         captured.update(kwargs)
-        _fake_create_on_disk(datastore_path, name, **kwargs)
+        _fake_create_on_disk(session, datastore_path, name, **kwargs)
 
     monkeypatch.setattr(actions, "create_guest", fake_create_guest)
 
@@ -312,9 +312,9 @@ def test_create_vm_with_iso(datastore, monkeypatch, tmp_path_factory):
     iso = iso_dir / "install.iso"
     iso.write_bytes(b"x")
 
-    def fake_create_guest(datastore_path, name, **kwargs):
+    def fake_create_guest(session, datastore_path, name, **kwargs):
         captured.update(kwargs)
-        _fake_create_on_disk(datastore_path, name, **kwargs)
+        _fake_create_on_disk(session, datastore_path, name, **kwargs)
 
     monkeypatch.setattr(actions, "create_guest", fake_create_guest)
 
@@ -468,7 +468,7 @@ def test_attach_physical_disk_requires_operator_role(datastore):
 
 
 def test_attach_physical_disk(datastore, monkeypatch):
-    monkeypatch.setattr(vms_module.host, "list_disks", lambda paths: [_fake_physical_disk("da1")])
+    monkeypatch.setattr(vms_module.host, "list_disks", lambda session: [_fake_physical_disk("da1")])
     monkeypatch.setattr(vms_module.host, "resolve_stable_path", lambda device: f"/dev/diskid/FAKE-{device}")
 
     token = make_token(["vm-operator"])
@@ -483,7 +483,7 @@ def test_attach_physical_disk(datastore, monkeypatch):
 
 
 def test_attach_physical_disk_rejects_unknown_device(datastore, monkeypatch):
-    monkeypatch.setattr(vms_module.host, "list_disks", lambda paths: [])
+    monkeypatch.setattr(vms_module.host, "list_disks", lambda session: [])
 
     token = make_token(["vm-operator"])
     resp = client.post(
@@ -496,7 +496,7 @@ def test_attach_physical_disk_rejects_unknown_device(datastore, monkeypatch):
 
 def test_attach_physical_disk_rejects_in_use_device(datastore, monkeypatch):
     monkeypatch.setattr(
-        vms_module.host, "list_disks", lambda paths: [_fake_physical_disk("da1", used_by=["zpool:zroot"])]
+        vms_module.host, "list_disks", lambda session: [_fake_physical_disk("da1", used_by=["zpool:zroot"])]
     )
 
     token = make_token(["vm-operator"])
@@ -580,11 +580,9 @@ def test_attach_cdrom(datastore, tmp_path):
     assert resp.json()["config"]["disk0_type"] == "ahci-cd"
 
 
-def test_attach_cdrom_boot_first(datastore, tmp_path):
-    guest_dir = datastore / "web1"
-    (guest_dir / "web1.conf").write_text(
-        (guest_dir / "web1.conf").read_text() + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
-    )
+def test_attach_cdrom_boot_first(datastore, db_session, tmp_path):
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))
+    db_session.commit()
     iso_dir = tmp_path / "isos"
     iso_dir.mkdir()
     iso = iso_dir / "netboot.iso"
@@ -615,7 +613,7 @@ def test_detach_disk_requires_operator_role(datastore):
 def test_detach_disk(datastore, monkeypatch):
     captured = {}
 
-    def fake_detach(datastore_path, name, **kwargs):
+    def fake_detach(session, name, **kwargs):
         captured.update(kwargs)
 
     monkeypatch.setattr(actions, "detach_disk", fake_detach)
@@ -628,7 +626,7 @@ def test_detach_disk(datastore, monkeypatch):
 def test_detach_disk_with_delete_file(datastore, monkeypatch):
     captured = {}
 
-    def fake_detach(datastore_path, name, **kwargs):
+    def fake_detach(session, name, **kwargs):
         captured.update(kwargs)
 
     monkeypatch.setattr(actions, "detach_disk", fake_detach)
@@ -655,7 +653,7 @@ def test_add_network_requires_operator_role(datastore):
 
 
 def test_add_network(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "add_network", lambda datastore_path, name, **kwargs: "network0")
+    monkeypatch.setattr(actions, "add_network", lambda session, name, **kwargs: "network0")
     token = make_token(["vm-operator"])
     resp = client.post(
         "/api/vms/web1/networks", json={"switch": "public"}, headers={"Authorization": f"Bearer {token}"}
@@ -678,7 +676,7 @@ def test_remove_network_requires_operator_role(datastore):
 
 
 def test_remove_network(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "remove_network", lambda datastore_path, name, **kwargs: None)
+    monkeypatch.setattr(actions, "remove_network", lambda session, name, **kwargs: None)
     token = make_token(["vm-operator"])
     resp = client.delete("/api/vms/web1/networks/0", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
@@ -697,7 +695,7 @@ def test_start_vm_requires_operator_role(datastore):
 
 
 def test_start_vm_with_operator_role(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "start_guest", lambda datastore_path, name, **kwargs: None)
+    monkeypatch.setattr(actions, "start_guest", lambda session, name, **kwargs: None)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/start", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
@@ -711,7 +709,7 @@ def test_start_vm_with_operator_role(datastore, monkeypatch):
 def test_start_vm_passes_wait_for_vnc(datastore, monkeypatch):
     captured = {}
     monkeypatch.setattr(
-        actions, "start_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+        actions, "start_guest", lambda session, name, **kwargs: captured.update(kwargs)
     )
     token = make_token(["vm-operator"])
     resp = client.post(
@@ -724,7 +722,7 @@ def test_start_vm_passes_wait_for_vnc(datastore, monkeypatch):
 def test_start_vm_wait_for_vnc_defaults_false(datastore, monkeypatch):
     captured = {}
     monkeypatch.setattr(
-        actions, "start_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+        actions, "start_guest", lambda session, name, **kwargs: captured.update(kwargs)
     )
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/start", headers={"Authorization": f"Bearer {token}"})
@@ -739,7 +737,7 @@ def test_poweroff_vm_requires_operator_role(datastore):
 
 
 def test_poweroff_vm_with_operator_role(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "force_poweroff", lambda datastore_path, name: None)
+    monkeypatch.setattr(actions, "force_poweroff", lambda session, name: None)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/poweroff", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
@@ -753,7 +751,7 @@ def test_poweroff_vm_not_found(datastore):
 
 
 def test_poweroff_vm_maps_action_error_to_409(datastore, monkeypatch):
-    def boom(datastore_path, name):
+    def boom(session, name):
         raise actions.VmActionError("poweroff", name, "not running")
 
     monkeypatch.setattr(actions, "force_poweroff", boom)
@@ -769,7 +767,7 @@ def test_restart_vm_requires_operator_role(datastore):
 
 
 def test_restart_vm_with_operator_role(datastore, monkeypatch):
-    monkeypatch.setattr(actions, "restart_guest", lambda datastore_path, name, **kwargs: None)
+    monkeypatch.setattr(actions, "restart_guest", lambda session, name, **kwargs: None)
     token = make_token(["vm-operator"])
     resp = client.post("/api/vms/web1/restart", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 202
@@ -783,7 +781,7 @@ def test_restart_vm_not_found(datastore):
 
 
 def test_restart_vm_maps_action_error_to_409(datastore, monkeypatch):
-    def boom(datastore_path, name, **kwargs):
+    def boom(session, name, **kwargs):
         raise actions.VmActionError("restart", name, "guest didn't power off within 30s")
 
     monkeypatch.setattr(actions, "restart_guest", boom)
@@ -795,7 +793,7 @@ def test_restart_vm_maps_action_error_to_409(datastore, monkeypatch):
 def test_restart_vm_passes_wait_for_vnc(datastore, monkeypatch):
     captured = {}
     monkeypatch.setattr(
-        actions, "restart_guest", lambda datastore_path, name, **kwargs: captured.update(kwargs)
+        actions, "restart_guest", lambda session, name, **kwargs: captured.update(kwargs)
     )
     token = make_token(["vm-operator"])
     resp = client.post(
@@ -808,7 +806,7 @@ def test_restart_vm_passes_wait_for_vnc(datastore, monkeypatch):
 def test_start_unknown_vm_404s_before_calling_vm_cli(datastore, monkeypatch):
     called = False
 
-    def fail_if_called(datastore_path, name):
+    def fail_if_called(session, name):
         nonlocal called
         called = True
 
@@ -832,11 +830,11 @@ def test_delete_vm(datastore):
     assert not (datastore / "web1").exists()
 
 
-def test_delete_vm_with_disk_indexes_to_delete(datastore):
+def test_delete_vm_with_disk_indexes_to_delete(datastore, db_session):
     guest_dir = datastore / "web1"
     (guest_dir / "disk0.img").write_bytes(b"x")
-    actions.write_conf_value(guest_dir / "web1.conf", "disk0_type", "virtio-blk")
-    actions.write_conf_value(guest_dir / "web1.conf", "disk0_name", "disk0.img")
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))
+    db_session.commit()
 
     token = make_token(["vm-operator"])
     resp = client.delete(
@@ -847,11 +845,11 @@ def test_delete_vm_with_disk_indexes_to_delete(datastore):
     assert not (datastore / "web1-disk0.img").exists()
 
 
-def test_delete_vm_preserves_disk_not_in_delete_indexes(datastore):
+def test_delete_vm_preserves_disk_not_in_delete_indexes(datastore, db_session):
     guest_dir = datastore / "web1"
     (guest_dir / "disk0.img").write_bytes(b"x")
-    actions.write_conf_value(guest_dir / "web1.conf", "disk0_type", "virtio-blk")
-    actions.write_conf_value(guest_dir / "web1.conf", "disk0_name", "disk0.img")
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))
+    db_session.commit()
 
     token = make_token(["vm-operator"])
     resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
@@ -867,7 +865,7 @@ def test_delete_vm_not_found(datastore):
 
 
 def test_delete_vm_rejects_running(datastore, monkeypatch):
-    def boom(datastore_path, name, **kwargs):
+    def boom(session, name, **kwargs):
         raise actions.VmActionError("destroy", name, "guest is running — stop it first")
 
     monkeypatch.setattr(actions, "destroy_guest", boom)
@@ -876,18 +874,11 @@ def test_delete_vm_rejects_running(datastore, monkeypatch):
     assert resp.status_code == 409
 
 
-def test_delete_vm_removes_autostart_entry(datastore):
-    from app.storage import settings as settings_storage
-    from app.db import get_session_factory
-
-    session_factory = get_session_factory()
-    with session_factory() as session:
-        settings_storage.set_autostart(session, "web1", True)
-        session.commit()
+def test_delete_vm_removes_autostart_entry(datastore, db_session):
+    storage_guests.set_autostart(db_session, "web1", True)
 
     token = make_token(["vm-operator"])
     resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 204
 
-    with session_factory() as session:
-        assert "web1" not in settings_storage.get_autostart_names(session)
+    assert "web1" not in storage_guests.list_autostart_names(db_session)

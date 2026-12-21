@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from .parser import parse_conf
+from sqlalchemy.orm import Session
+
+from ..models import GuestDisk, GuestNetwork, GuestRecord
+from ..storage import guests as storage_guests
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -241,57 +244,80 @@ def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:
     return VncInfo(listen=listen, port=int(port), resolution=config.get("graphics_res"))
 
 
-def load_guest(datastore_path: Path, name: str) -> Guest | None:
+def to_config_dict(row: GuestRecord, disks: list[GuestDisk], networks: list[GuestNetwork]) -> dict[str, str]:
+    """Reconstructs the same flat disk{N}_*/network{N}_*/cpu/memory/...
+    dict shape parse_conf() used to produce from a guest's .conf file —
+    the bridge that lets bhyve.build_plan() and every Guest property
+    above stay unaware the source moved from a text file to database
+    rows (they only ever look at self.config, never at a GuestRecord).
+
+    uefi_vars is always written explicitly, unlike graphics/xhci_mouse
+    below which are only written when true: bhyve.py's own default for
+    uefi_vars is "off", but graphics/xhci_mouse's defaults are already
+    "off" too, so omitting those two when false matches the default
+    either way — omitting uefi_vars when true would not, silently
+    disabling UEFI NVRAM persistence on this guest's next start."""
+    config: dict[str, str] = dict(row.extra_conf)
+    config["loader"] = row.loader
+    config["cpu"] = row.cpu
+    config["memory"] = row.memory
+    if row.uuid:
+        config["uuid"] = row.uuid
+    config["uefi_vars"] = "yes" if row.uefi_vars else "no"
+    if row.graphics_enabled:
+        config["graphics"] = "yes"
+        if row.graphics_res:
+            config["graphics_res"] = row.graphics_res
+    if row.xhci_mouse:
+        config["xhci_mouse"] = "yes"
+    for disk in disks:
+        config[f"disk{disk.disk_index}_type"] = disk.type
+        config[f"disk{disk.disk_index}_dev"] = disk.dev
+        config[f"disk{disk.disk_index}_name"] = disk.name
+        if disk.opts:
+            config[f"disk{disk.disk_index}_opts"] = disk.opts
+    for network in networks:
+        config[f"network{network.network_index}_type"] = network.type
+        if network.switch:
+            config[f"network{network.network_index}_switch"] = network.switch
+        if network.mac:
+            config[f"network{network.network_index}_mac"] = network.mac
+    return config
+
+
+def load_guest(session: Session, name: str) -> Guest | None:
     if not is_valid_name(name):
         return None
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         return None
-    config = parse_conf(conf_file)
+    disks = storage_guests.list_disks(session, name)
+    networks = storage_guests.list_networks(session, name)
+    config = to_config_dict(row, disks, networks)
+    guest_dir = Path(row.datastore_path) / name
     running = _is_running(name)
     status = GuestStatus.RUNNING if running else GuestStatus.STOPPED
     vnc = _read_vnc_info(guest_dir, config) if running else None
     return Guest(name=name, path=guest_dir, config=config, status=status, vnc=vnc)
 
 
-def list_guests_in(datastore_path: Path) -> list[Guest]:
-    """Guests directly under one datastore root — the single-datastore
-    primitive list_guests()/find_guest_datastore() below are built on."""
-    if not datastore_path.is_dir():
-        return []
+def list_guests(session: Session) -> list[Guest]:
+    """Every guest, sorted by name — one DB query for the name list, then
+    load_guest() per name. Name is the guests table's primary key, so
+    unlike the old directory-scan version, a same-named duplicate across
+    datastores simply can't exist here."""
     guests = []
-    for entry in sorted(datastore_path.iterdir()):
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        guest = load_guest(datastore_path, entry.name)
+    for name in storage_guests.list_guest_names(session):
+        guest = load_guest(session, name)
         if guest is not None:
             guests.append(guest)
     return guests
 
 
-def list_guests(datastore_paths: list[Path]) -> list[Guest]:
-    """Guests across every configured datastore, aggregated and sorted by
-    name. Guest names are expected to be unique across all datastores
-    (same assumption vm-bhyve itself makes with multiple datastores) — if
-    two datastores somehow have a same-named guest, the one in the
-    earlier-listed datastore wins and the duplicate is silently dropped."""
-    seen: dict[str, Guest] = {}
-    for datastore_path in datastore_paths:
-        for guest in list_guests_in(datastore_path):
-            seen.setdefault(guest.name, guest)
-    return sorted(seen.values(), key=lambda g: g.name)
-
-
-def find_guest_datastore(datastore_paths: list[Path], name: str) -> Path | None:
-    """Which configured datastore a guest named `name` actually lives in,
-    or None if it isn't in any of them. Every API route that operates on
-    an existing guest by name resolves this first, then hands the single
-    matching datastore_path to guest.py/actions.py — those stay written
-    for exactly one datastore at a time."""
+def find_guest_datastore(session: Session, name: str) -> Path | None:
+    """Which datastore a guest named `name` lives in, or None if no such
+    guest exists."""
     if not is_valid_name(name):
         return None
-    for datastore_path in datastore_paths:
-        if (datastore_path / name / f"{name}.conf").is_file():
-            return datastore_path
-    return None
+    row = storage_guests.get_guest(session, name)
+    return Path(row.datastore_path) if row else None

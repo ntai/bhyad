@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app import host
 from app.main import app
-from tests.conftest import make_token
+from tests.conftest import insert_guest, make_token
 
 client = TestClient(app)
 
@@ -102,10 +102,10 @@ errors: No known data errors
 """
 
 
-def test_list_disks_parses_geom_output(monkeypatch):
+def test_list_disks_parses_geom_output(monkeypatch, db_session):
     monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
 
-    disks = host.list_disks([])
+    disks = host.list_disks(db_session)
 
     assert [d.device for d in disks] == ["da0", "nda0"]  # sorted, cd0 excluded
     nvme = next(d for d in disks if d.device == "nda0")
@@ -119,23 +119,25 @@ def test_list_disks_parses_geom_output(monkeypatch):
     assert sata.rotational is True
 
 
-def test_list_disks_empty_on_command_failure(monkeypatch):
+def test_list_disks_empty_on_command_failure(monkeypatch, db_session):
     monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted("", returncode=1))
 
-    assert host.list_disks([]) == []
+    assert host.list_disks(db_session) == []
 
 
-def test_list_disks_reports_used_by_passthrough_guest(tmp_path, monkeypatch):
+def test_list_disks_reports_used_by_passthrough_guest(tmp_path, db_session, monkeypatch):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\n'
-        'disk0_type="virtio-blk"\ndisk0_dev="custom"\ndisk0_name="/dev/da0p1"\n'
+    insert_guest(
+        db_session,
+        "web1",
+        datastore_path=tmp_path,
+        disks=[{"type": "virtio-blk", "dev": "custom", "name": "/dev/da0p1"}],
     )
 
     monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
 
-    disks = host.list_disks([tmp_path])
+    disks = host.list_disks(db_session)
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["web1"]
@@ -143,27 +145,28 @@ def test_list_disks_reports_used_by_passthrough_guest(tmp_path, monkeypatch):
     assert nvme.used_by == []
 
 
-def test_list_disks_resolves_diskid_alias_to_physical_disk(tmp_path, monkeypatch):
+def test_list_disks_resolves_diskid_alias_to_physical_disk(tmp_path, db_session, monkeypatch):
     # Mirrors real-world passthrough: vm-bhyve/bhyve configs commonly
     # point at the stable "/dev/diskid/DISK-..." alias rather than a bare
     # "/dev/daN" path, specifically because it survives device renumbering.
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\n'
-        'disk0_type="virtio-blk"\ndisk0_dev="custom"\n'
-        'disk0_name="/dev/diskid/DISK-WD-WXB1HB4UKRLP"\n'
+    insert_guest(
+        db_session,
+        "web1",
+        datastore_path=tmp_path,
+        disks=[{"type": "virtio-blk", "dev": "custom", "name": "/dev/diskid/DISK-WD-WXB1HB4UKRLP"}],
     )
 
     monkeypatch.setattr(host.subprocess, "run", _fake_subprocess_run)
 
-    disks = host.list_disks([tmp_path])
+    disks = host.list_disks(db_session)
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["web1"]
 
 
-def test_list_disks_excludes_zpool_member_via_used_by(monkeypatch):
+def test_list_disks_excludes_zpool_member_via_used_by(monkeypatch, db_session):
     def fake_run(argv, **kwargs):
         if argv[0] == "glabel":
             return _FakeCompleted(_GLABEL_OUTPUT)
@@ -173,7 +176,7 @@ def test_list_disks_excludes_zpool_member_via_used_by(monkeypatch):
 
     monkeypatch.setattr(host.subprocess, "run", fake_run)
 
-    disks = host.list_disks([])
+    disks = host.list_disks(db_session)
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["zpool:zroot"]
@@ -181,7 +184,7 @@ def test_list_disks_excludes_zpool_member_via_used_by(monkeypatch):
     assert nvme.used_by == []
 
 
-def test_list_disks_resolves_diskid_zpool_member(monkeypatch):
+def test_list_disks_resolves_diskid_zpool_member(monkeypatch, db_session):
     # zpool status sometimes shows a pool's device as its diskid GEOM
     # label (optionally with a trailing partition suffix) rather than
     # the bare device name — must still resolve back to "da0".
@@ -196,7 +199,7 @@ def test_list_disks_resolves_diskid_zpool_member(monkeypatch):
 
     monkeypatch.setattr(host.subprocess, "run", fake_run)
 
-    disks = host.list_disks([])
+    disks = host.list_disks(db_session)
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["zpool:zroot"]

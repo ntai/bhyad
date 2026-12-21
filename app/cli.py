@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import sys
 
-from .config import get_settings
 from .db import get_session_factory
-from .storage import settings as settings_storage
+from .storage import guests as storage_guests
 from .vmbhyve import actions
-from .vmbhyve.guest import GuestStatus, find_guest_datastore, list_guests
+from .vmbhyve.guest import GuestStatus, list_guests
 
 
 def autostart() -> None:
-    """Starts every guest named in the vm_list setting that isn't already
-    running — the same job vm-bhyve's own `vm startall` does for
-    rc.conf:$vm_list, just reading the list from the database instead.
+    """Starts every guest flagged autostart that isn't already running —
+    the same job vm-bhyve's own `vm startall` does for rc.conf:$vm_list,
+    just reading the flag from each guest's own database row (guests.
+    autostart) instead of one shared space-separated setting string.
 
     Doesn't pre-check guest.status itself: right after a stop, a guest's
     /dev/vmm device can linger (cleanup is lazy, see actions.stop_guest)
@@ -26,39 +26,35 @@ def autostart() -> None:
     naive status check skip restarting it here. start_guest()'s own
     _ensure_stopped already does the real pid+vmm check correctly, so we
     just let it decide and treat its "already running" error as a no-op."""
-    settings = get_settings()
     session = get_session_factory()()
     try:
-        names = settings_storage.get_autostart_names(session)
+        for name in storage_guests.list_autostart_names(session):
+            try:
+                actions.start_guest(session, name)
+                print(f"bhyad: autostart: started {name}")
+            except actions.VmActionError as exc:
+                if exc.detail == "already running":
+                    continue
+                print(f"bhyad: autostart: failed to start {name}: {exc}", file=sys.stderr)
     finally:
         session.close()
-
-    for name in names:
-        datastore_path = find_guest_datastore(settings.datastore_paths, name)
-        if datastore_path is None:
-            print(f"bhyad: autostart: {name!r} not found, skipping", file=sys.stderr)
-            continue
-        try:
-            actions.start_guest(datastore_path, name)
-            print(f"bhyad: autostart: started {name}")
-        except actions.VmActionError as exc:
-            if exc.detail == "already running":
-                continue
-            print(f"bhyad: autostart: failed to start {name}: {exc}", file=sys.stderr)
 
 
 def stopall() -> None:
     """Gracefully powers off every currently-running guest — the
     bhyad equivalent of `vm stopall`, run at shutdown."""
-    settings = get_settings()
-    for guest in list_guests(settings.datastore_paths):
-        if guest.status != GuestStatus.RUNNING:
-            continue
-        try:
-            actions.stop_guest(guest.path.parent, guest.name)
-            print(f"bhyad: stopall: stopping {guest.name}")
-        except actions.VmActionError as exc:
-            print(f"bhyad: stopall: failed to stop {guest.name}: {exc}", file=sys.stderr)
+    session = get_session_factory()()
+    try:
+        for guest in list_guests(session):
+            if guest.status != GuestStatus.RUNNING:
+                continue
+            try:
+                actions.stop_guest(session, guest.name)
+                print(f"bhyad: stopall: stopping {guest.name}")
+            except actions.VmActionError as exc:
+                print(f"bhyad: stopall: failed to stop {guest.name}: {exc}", file=sys.stderr)
+    finally:
+        session.close()
 
 
 def main() -> None:

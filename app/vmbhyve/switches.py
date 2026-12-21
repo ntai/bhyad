@@ -4,6 +4,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from . import netconf
 from .guest import is_valid_name, list_guests
 from .parser import parse_conf, remove_conf_value, write_conf_value
@@ -75,11 +77,11 @@ class Switch:
     in_use_by: list[str]
 
 
-def list_switches(datastore_paths: list[Path]) -> list[Switch]:
+def list_switches(session: Session, datastore_paths: list[Path]) -> list[Switch]:
     """Switches are host-wide, but (like vm-bhyve itself) persisted into
     just one datastore's .config/system.conf — the first configured one.
-    Guests referencing a switch can live in *any* configured datastore
-    though, so in_use_by searches the full list."""
+    Guests referencing a switch can live in any configured datastore
+    though, so in_use_by searches every guest in the database."""
     config = _load_system_conf(datastore_paths[0])
     switches = []
     for name in _token_list(config.get("switch_list", "")):
@@ -98,7 +100,7 @@ def list_switches(datastore_paths: list[Path]) -> list[Switch]:
                 vlan=int(vlan) if vlan else None,
                 addr=config.get(f"addr_{name}"),
                 mtu=int(mtu) if mtu else None,
-                in_use_by=_guests_using_switch(datastore_paths, name),
+                in_use_by=_guests_using_switch(session, name),
             )
         )
     return switches
@@ -172,11 +174,11 @@ def create_switch(
     )
 
 
-def destroy_switch(datastore_paths: list[Path], name: str) -> None:
-    """Destroy a switch: refuses if any guest in any configured datastore
-    still references it (vm-bhyve's own vm-switch/vm-switch-standard don't
-    check this — bhyad does, to avoid silently orphaning a guest's network
-    device), then tears down member ports and the bridge, and drops all
+def destroy_switch(session: Session, datastore_paths: list[Path], name: str) -> None:
+    """Destroy a switch: refuses if any guest still references it
+    (vm-bhyve's own vm-switch/vm-switch-standard don't check this —
+    bhyad does, to avoid silently orphaning a guest's network device),
+    then tears down member ports and the bridge, and drops all
     `*_<name>` keys plus the switch_list entry from the first configured
     datastore's system.conf."""
     if not is_valid_name(name):
@@ -187,7 +189,7 @@ def destroy_switch(datastore_paths: list[Path], name: str) -> None:
     if name not in _token_list(config.get("switch_list", "")):
         raise SwitchActionError("destroy", name, "does not exist")
 
-    users = _guests_using_switch(datastore_paths, name)
+    users = _guests_using_switch(session, name)
     if users:
         raise SwitchActionError("destroy", name, f"in use by guest(s): {', '.join(users)}")
 
@@ -208,8 +210,8 @@ def destroy_switch(datastore_paths: list[Path], name: str) -> None:
             remove_conf_value(conf_file, f"{suffix}_{name}")
 
 
-def _guests_using_switch(datastore_paths: list[Path], name: str) -> list[str]:
-    return [guest.name for guest in list_guests(datastore_paths) if name in guest.switches]
+def _guests_using_switch(session: Session, name: str) -> list[str]:
+    return [guest.name for guest in list_guests(session) if name in guest.switches]
 
 
 def _vlan_port_name(port: str, vlan: str) -> str:
@@ -241,7 +243,7 @@ def _remove_member(bridge: str, port: str, *, vlan: str | None) -> None:
         _run_best_effort(["ifconfig", bridge, "deletem", port])
 
 
-def add_port(datastore_paths: list[Path], name: str, *, port: str) -> Switch:
+def add_port(session: Session, datastore_paths: list[Path], name: str, *, port: str) -> Switch:
     if not is_valid_name(name):
         raise SwitchActionError("add-port", name, "invalid switch name")
 
@@ -265,10 +267,10 @@ def add_port(datastore_paths: list[Path], name: str, *, port: str) -> Switch:
     conf_file = _system_conf_path(datastore_path)
     write_conf_value(conf_file, f"ports_{name}", _add_token(config.get(f"ports_{name}", ""), port))
 
-    return next(s for s in list_switches(datastore_paths) if s.name == name)
+    return next(s for s in list_switches(session, datastore_paths) if s.name == name)
 
 
-def remove_port(datastore_paths: list[Path], name: str, *, port: str) -> Switch:
+def remove_port(session: Session, datastore_paths: list[Path], name: str, *, port: str) -> Switch:
     if not is_valid_name(name):
         raise SwitchActionError("remove-port", name, "invalid switch name")
 
@@ -289,4 +291,4 @@ def remove_port(datastore_paths: list[Path], name: str, *, port: str) -> Switch:
     conf_file = _system_conf_path(datastore_path)
     write_conf_value(conf_file, f"ports_{name}", _remove_token(config.get(f"ports_{name}", ""), port))
 
-    return next(s for s in list_switches(datastore_paths) if s.name == name)
+    return next(s for s in list_switches(session, datastore_paths) if s.name == name)

@@ -17,8 +17,8 @@ class DiskCopyError(RuntimeError):
     pass
 
 
-def _disk_source_path(datastore_path: Path, guest_name: str, disk_index: int) -> Path:
-    guest = load_guest(datastore_path, guest_name)
+def _disk_source_path(session: Session, guest_name: str, disk_index: int) -> Path:
+    guest = load_guest(session, guest_name)
     if guest is None:
         raise DiskCopyError(f"vm {guest_name!r} not found")
     if guest.status == GuestStatus.RUNNING:
@@ -40,14 +40,13 @@ def _disk_source_path(datastore_path: Path, guest_name: str, disk_index: int) ->
 
 def create_copy_job(
     session: Session,
-    datastore_path: Path,
     guest_name: str,
     disk_index: int,
     *,
     destination_directory: str,
     filename: str | None = None,
 ) -> DiskCopyJob:
-    source = _disk_source_path(datastore_path, guest_name, disk_index)
+    source = _disk_source_path(session, guest_name, disk_index)
 
     directory = Path(destination_directory)
     if not directory.is_dir():

@@ -14,7 +14,8 @@ from .api.switches import router as switches_router
 from .api.users import router as users_router
 from .api.vms import router as vms_router
 from .config import get_settings
-from .db import init_db
+from .db import get_session_factory, init_db
+from .vmbhyve.migration import sweep_import_untracked_guests
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,26 @@ app.include_router(settings_router)
 app.include_router(users_router)
 
 init_db()
+
+# One-time-per-guest, safe-to-rerun-every-start import of any guest that
+# only exists as a .conf file so far (see migration.py) — runs
+# synchronously, before uvicorn ever starts serving requests, same
+# timing guarantee init_db() above already relies on. Reads .conf files
+# and writes database rows only; never touches /dev/vmm, a running
+# bhyve process, taps, or any other guest runtime file, which is why
+# this is safe to run against already-running guests on every restart.
+_migration_session = get_session_factory()()
+try:
+    for _result in sweep_import_untracked_guests(_migration_session, get_settings().datastore_paths):
+        logger.info(
+            "imported guest %s (%d disks, %d networks, unknown .conf keys: %s)",
+            _result.name,
+            _result.disks_imported,
+            _result.networks_imported,
+            _result.unknown_keys,
+        )
+finally:
+    _migration_session.close()
 
 try:
     keycloak_admin.sync_smtp_settings(get_settings())

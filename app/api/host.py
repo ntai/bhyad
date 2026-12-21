@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
 
 from ..auth import User, require_operator, require_viewer
 from ..config import get_settings
+from ..db import get_session
 from ..host import BrowseError, create_directory, get_host_info, list_directory_entries, list_zfs_datasets
 from ..schemas import CreateDirectoryRequest, DirectoryEntryOut, DirectoryListingOut, HostInfoOut, ZfsDatasetOut
 
@@ -11,9 +13,11 @@ router = APIRouter(prefix="/api/host", tags=["host"])
 
 
 @router.get("", response_model=HostInfoOut)
-def get_host(user: User = Depends(require_viewer)) -> HostInfoOut:
+def get_host(
+    user: User = Depends(require_viewer), session: Session = Depends(get_session)
+) -> HostInfoOut:
     settings = get_settings()
-    return HostInfoOut.from_host_info(get_host_info(settings.datastore_paths))
+    return HostInfoOut.from_host_info(get_host_info(session, settings.datastore_paths))
 
 
 @router.get("/zfs-datasets", response_model=list[ZfsDatasetOut])

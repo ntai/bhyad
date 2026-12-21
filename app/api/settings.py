@@ -9,6 +9,7 @@ from ..config import resolve_datastore_path
 from ..db import get_session
 from ..schemas import RestoreRequest, RestoreResultOut, SettingsOut, VmDirRequest
 from ..storage import backup as backup_storage
+from ..storage import guests as guests_storage
 from ..storage import settings as settings_storage
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -17,7 +18,7 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 def _settings_out(session: Session) -> SettingsOut:
     return SettingsOut(
         vm_dirs=settings_storage.get_vm_dirs(session),
-        autostart=settings_storage.get_autostart_names(session),
+        autostart=guests_storage.list_autostart_names(session),
     )
 
 

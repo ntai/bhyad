@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from .config import resolve_datastore_path
 
 
@@ -79,7 +81,7 @@ def _geom_label_aliases() -> dict[str, str]:
     return aliases
 
 
-def _physical_device_usage(datastore_paths: list[Path]) -> dict[str, list[str]]:
+def _physical_device_usage(session: Session) -> dict[str, list[str]]:
     """Maps a bare device name ("da2") to the guest(s) whose disk{N}_name
     points straight at that raw device — a physical disk passed through to
     a guest rather than a file-backed virtual disk. Matches "da2", "da2p1",
@@ -89,7 +91,7 @@ def _physical_device_usage(datastore_paths: list[Path]) -> dict[str, list[str]]:
 
     aliases = _geom_label_aliases()
     usage: dict[str, list[str]] = {}
-    for guest in list_guests(datastore_paths):
+    for guest in list_guests(session):
         for disk in guest.disks:
             if disk.dev != "custom":
                 continue
@@ -159,12 +161,12 @@ def resolve_stable_path(device: str) -> str:
     return f"/dev/{device}"
 
 
-def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
+def list_disks(session: Session) -> list[PhysicalDisk]:
     """Physical disk inventory via `geom disk list`, which already reports
     media size, model string, and spin rate in one pass — no need for a
-    separate diskinfo/camcontrol call per device. datastore_paths is only
-    used to cross-reference which guest (if any) has this disk passed
-    through as a raw device — pass an empty list to skip that.
+    separate diskinfo/camcontrol call per device. session is only used to
+    cross-reference which guest (if any) has this disk passed through as
+    a raw device.
 
     `used_by` also carries "zpool:<name>" markers for any disk that's a
     member of one of the host's own ZFS pools (see _zpool_member_devices)
@@ -177,7 +179,7 @@ def list_disks(datastore_paths: list[Path]) -> list[PhysicalDisk]:
     if result.returncode != 0:
         return []
 
-    usage = _physical_device_usage(datastore_paths)
+    usage = _physical_device_usage(session)
     zpool_members = _zpool_member_devices()
     disks: list[PhysicalDisk] = []
     current: dict[str, str] = {}
@@ -397,7 +399,7 @@ def list_zfs_datasets() -> list[ZfsDataset]:
     return datasets
 
 
-def get_host_info(datastore_paths: list[Path]) -> HostInfo:
+def get_host_info(session: Session, datastore_paths: list[Path]) -> HostInfo:
     uname = os.uname()
     boot_time = _boot_time()
     uptime = int(time.time() - boot_time) if boot_time is not None else None
@@ -418,5 +420,5 @@ def get_host_info(datastore_paths: list[Path]) -> HostInfo:
         memory_total_bytes=physmem,
         memory_free_bytes=memory_free,
         datastores=[_datastore_usage(p) for p in datastore_paths],
-        disks=list_disks(datastore_paths),
+        disks=list_disks(session),
     )

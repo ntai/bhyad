@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..auth import User, require_operator, require_viewer
-from ..config import Settings, get_settings
+from ..config import get_settings
 from ..db import get_session, get_session_factory
 from .. import host
 from ..schemas import (
@@ -23,8 +21,8 @@ from ..schemas import (
     VmUpdate,
 )
 from ..storage import disk_copy
+from ..storage import guests as guests_storage
 from ..storage import isos
-from ..storage import settings as settings_storage
 from ..vmbhyve import actions
 from ..vmbhyve.guest import Guest, find_guest_datastore, list_guests, load_guest
 
@@ -40,18 +38,19 @@ def _check_iso_path(session: Session, iso_path: str | None) -> None:
         raise HTTPException(status_code=409, detail=f"{iso_path!r} is not in a configured ISO directory")
 
 
-def _resolve_datastore(settings: Settings, name: str) -> Path:
-    """Which configured datastore an *existing* guest lives in, or a 404
-    — the multi-datastore equivalent of the old single-path 'does this
-    guest exist' check every route used to do via load_guest(...) is None."""
-    datastore_path = find_guest_datastore(settings.datastore_paths, name)
-    if datastore_path is None:
+def _require_guest(session: Session, name: str) -> None:
+    """404 if no guest named `name` exists — every route that operates on
+    an existing guest checks this first, same as the old single-path
+    'does this guest exist' check via load_guest(...) is None, just
+    backed by a database lookup instead of scanning datastore
+    directories for a matching .conf file."""
+    if find_guest_datastore(session, name) is None:
         raise HTTPException(status_code=404, detail=f"VM {name!r} not found")
-    return datastore_path
 
 
 def _autostart(session: Session, name: str) -> bool:
-    return name in settings_storage.get_autostart_names(session)
+    row = guests_storage.get_guest(session, name)
+    return row is not None and row.autostart
 
 
 def _summary(session: Session, guest: Guest) -> VmSummary:
@@ -66,8 +65,7 @@ def _detail(session: Session, guest: Guest) -> VmDetail:
 def get_vms(
     user: User = Depends(require_viewer), session: Session = Depends(get_session)
 ) -> list[VmSummary]:
-    settings = get_settings()
-    return [_summary(session, guest) for guest in list_guests(settings.datastore_paths)]
+    return [_summary(session, guest) for guest in list_guests(session)]
 
 
 @router.post("", status_code=201, response_model=VmSummary)
@@ -77,7 +75,7 @@ def create_vm(
     session: Session = Depends(get_session),
 ) -> VmSummary:
     settings = get_settings()
-    if find_guest_datastore(settings.datastore_paths, payload.name) is not None:
+    if find_guest_datastore(session, payload.name) is not None:
         raise HTTPException(status_code=409, detail=f"vm {payload.name!r} already exists")
 
     datastore_path = settings.datastore_paths[0]
@@ -93,6 +91,7 @@ def create_vm(
 
     try:
         actions.create_guest(
+            session,
             datastore_path,
             payload.name,
             cpu=payload.cpu,
@@ -112,7 +111,7 @@ def create_vm(
         )
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, payload.name)
+    guest = load_guest(session, payload.name)
     assert guest is not None
     return _summary(session, guest)
 
@@ -121,9 +120,8 @@ def create_vm(
 def get_vm(
     name: str, user: User = Depends(require_viewer), session: Session = Depends(get_session)
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
-    guest = load_guest(datastore_path, name)
+    _require_guest(session, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -135,15 +133,14 @@ def update_vm(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.update_guest(datastore_path, name, cpu=payload.cpu, memory=payload.memory)
+        actions.update_guest(session, name, cpu=payload.cpu, memory=payload.memory)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if payload.autostart is not None:
-        settings_storage.set_autostart(session, name, payload.autostart)
-    guest = load_guest(datastore_path, name)
+        guests_storage.set_autostart(session, name, payload.autostart)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -155,15 +152,12 @@ def add_disk(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.add_disk(
-            datastore_path, name, size=payload.size, directory=payload.directory, filename=payload.filename
-        )
+        actions.add_disk(session, name, size=payload.size, directory=payload.directory, filename=payload.filename)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -175,10 +169,9 @@ def attach_physical_disk(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
 
-    disk = next((d for d in host.list_disks(settings.datastore_paths) if d.device == payload.device), None)
+    disk = next((d for d in host.list_disks(session) if d.device == payload.device), None)
     if disk is None:
         raise HTTPException(status_code=404, detail=f"no such disk device: {payload.device!r}")
     if disk.used_by:
@@ -188,10 +181,10 @@ def attach_physical_disk(
 
     device_path = host.resolve_stable_path(payload.device)
     try:
-        actions.attach_physical_disk(datastore_path, name, device_path=device_path)
+        actions.attach_physical_disk(session, name, device_path=device_path)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -203,13 +196,12 @@ def attach_existing_disk(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.attach_existing_disk(datastore_path, name, disk_path=payload.path)
+        actions.attach_existing_disk(session, name, disk_path=payload.path)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -221,15 +213,14 @@ def attach_cdrom(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     _check_iso_path(session, payload.iso_path)
 
     try:
-        actions.attach_iso(datastore_path, name, iso_path=payload.iso_path, boot_first=payload.boot_first)
+        actions.attach_iso(session, name, iso_path=payload.iso_path, boot_first=payload.boot_first)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -242,13 +233,12 @@ def detach_disk(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.detach_disk(datastore_path, name, index=index, delete_file=delete_file)
+        actions.detach_disk(session, name, index=index, delete_file=delete_file)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -262,12 +252,10 @@ def copy_disk(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> DiskCopyJobOut:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
         job = disk_copy.create_copy_job(
             session,
-            datastore_path,
             name,
             index,
             destination_directory=payload.destination_directory,
@@ -286,13 +274,12 @@ def add_network(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.add_network(datastore_path, name, switch=payload.switch)
+        actions.add_network(session, name, switch=payload.switch)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -304,13 +291,12 @@ def remove_network(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> VmDetail:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.remove_network(datastore_path, name, index=index)
+        actions.remove_network(session, name, index=index)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -322,13 +308,11 @@ def destroy_vm(
     user: User = Depends(require_operator),
     session: Session = Depends(get_session),
 ) -> None:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.destroy_guest(datastore_path, name, delete_disk_indexes=frozenset(delete_disk_indexes))
+        actions.destroy_guest(session, name, delete_disk_indexes=frozenset(delete_disk_indexes))
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    settings_storage.set_autostart(session, name, False)
 
 
 @router.post("/{name}/start", status_code=202, response_model=VmDetail)
@@ -344,23 +328,23 @@ def start_vm(
     long the OS takes to launch the viewer. Returns as soon as the bhyve
     process itself is confirmed alive, same as any other start — this
     doesn't block the HTTP request on a client actually connecting."""
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.start_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)
+        actions.start_guest(session, name, wait_for_vnc=wait_for_vnc)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
 
 @router.post("/{name}/stop", status_code=202)
-def stop_vm(name: str, user: User = Depends(require_operator)) -> dict[str, str]:
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+def stop_vm(
+    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+) -> dict[str, str]:
+    _require_guest(session, name)
     try:
-        actions.stop_guest(datastore_path, name)
+        actions.stop_guest(session, name)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"name": name, "action": "stop"}
@@ -373,13 +357,12 @@ def poweroff_vm(
     """Hard power off — bypasses the guest entirely (bhyvectl
     --force-poweroff), unlike /stop's graceful ACPI event. For a guest
     that won't respond to /stop (e.g. an installer with no acpid)."""
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.force_poweroff(datastore_path, name)
+        actions.force_poweroff(session, name)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
 
@@ -396,12 +379,11 @@ def restart_vm(
     Blocks for up to actions.restart_guest's timeout; doesn't escalate to
     a hard power off on its own if the guest ignores ACPI. wait_for_vnc —
     see start_vm."""
-    settings = get_settings()
-    datastore_path = _resolve_datastore(settings, name)
+    _require_guest(session, name)
     try:
-        actions.restart_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)
+        actions.restart_guest(session, name, wait_for_vnc=wait_for_vnc)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    guest = load_guest(datastore_path, name)
+    guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)

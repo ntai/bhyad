@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.vmbhyve import netconf, switches
-from tests.conftest import make_token
+from tests.conftest import insert_guest, make_token
 
 client = TestClient(app)
 
@@ -66,7 +66,7 @@ def test_create_switch_rolls_back_bridge_on_failure(tmp_path, monkeypatch):
     assert not (tmp_path / ".config" / "system.conf").exists()
 
 
-def test_destroy_switch_removes_config_and_bridge(tmp_path, monkeypatch):
+def test_destroy_switch_removes_config_and_bridge(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text(
         'switch_list="public other"\ntype_public="standard"\nports_public="em0"\n'
@@ -75,7 +75,7 @@ def test_destroy_switch_removes_config_and_bridge(tmp_path, monkeypatch):
     destroyed = []
     monkeypatch.setattr(switches, "_run_best_effort", lambda args: destroyed.append(args))
 
-    switches.destroy_switch([tmp_path], "public")
+    switches.destroy_switch(db_session, [tmp_path], "public")
 
     conf = (tmp_path / ".config" / "system.conf").read_text()
     assert 'switch_list="other"' in conf
@@ -84,30 +84,32 @@ def test_destroy_switch_removes_config_and_bridge(tmp_path, monkeypatch):
     assert ["ifconfig", "vm-public", "destroy"] in destroyed
 
 
-def test_destroy_switch_blocked_when_guest_uses_it(tmp_path):
+def test_destroy_switch_blocked_when_guest_uses_it(tmp_path, db_session):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text('switch_list="public"\n')
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text('network0_type="virtio-net"\nnetwork0_switch="public"\n')
+    insert_guest(
+        db_session, "web1", datastore_path=tmp_path, networks=[{"type": "virtio-net", "switch": "public"}]
+    )
 
     with pytest.raises(switches.SwitchActionError, match="in use by guest"):
-        switches.destroy_switch([tmp_path], "public")
+        switches.destroy_switch(db_session, [tmp_path], "public")
 
 
-def test_destroy_switch_missing_raises(tmp_path):
+def test_destroy_switch_missing_raises(tmp_path, db_session):
     with pytest.raises(switches.SwitchActionError, match="does not exist"):
-        switches.destroy_switch([tmp_path], "ghost")
+        switches.destroy_switch(db_session, [tmp_path], "ghost")
 
 
-def test_add_port(tmp_path, monkeypatch):
+def test_add_port(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text('switch_list="public"\ntype_public="standard"\n')
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
     calls = []
     monkeypatch.setattr(switches, "_run", lambda args: calls.append(args) or "")
 
-    switch = switches.add_port([tmp_path], "public", port="em0")
+    switch = switches.add_port(db_session, [tmp_path], "public", port="em0")
 
     assert switch.ports == ["em0"]
     assert ["ifconfig", "vm-public", "addm", "em0"] in calls
@@ -115,7 +117,7 @@ def test_add_port(tmp_path, monkeypatch):
     assert 'ports_public="em0"' in conf
 
 
-def test_add_port_rejects_duplicate(tmp_path, monkeypatch):
+def test_add_port_rejects_duplicate(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text(
         'switch_list="public"\nports_public="em0"\n'
@@ -123,10 +125,10 @@ def test_add_port_rejects_duplicate(tmp_path, monkeypatch):
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
 
     with pytest.raises(switches.SwitchActionError, match="already a member"):
-        switches.add_port([tmp_path], "public", port="em0")
+        switches.add_port(db_session, [tmp_path], "public", port="em0")
 
 
-def test_remove_port(tmp_path, monkeypatch):
+def test_remove_port(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text(
         'switch_list="public"\nports_public="em0 em1"\n'
@@ -135,20 +137,20 @@ def test_remove_port(tmp_path, monkeypatch):
     deleted = []
     monkeypatch.setattr(switches, "_run_best_effort", lambda args: deleted.append(args))
 
-    switch = switches.remove_port([tmp_path], "public", port="em0")
+    switch = switches.remove_port(db_session, [tmp_path], "public", port="em0")
 
     assert switch.ports == ["em1"]
     assert ["ifconfig", "vm-public", "deletem", "em0"] in deleted
 
 
-def test_list_switches(tmp_path, monkeypatch):
+def test_list_switches(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text(
         'switch_list="public"\ntype_public="standard"\nports_public="em0"\nvlan_public="10"\n'
     )
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
 
-    result = switches.list_switches([tmp_path])
+    result = switches.list_switches(db_session, [tmp_path])
 
     assert len(result) == 1
     assert result[0].name == "public"
@@ -157,15 +159,17 @@ def test_list_switches(tmp_path, monkeypatch):
     assert result[0].vlan == 10
 
 
-def test_list_switches_reports_in_use_by(tmp_path, monkeypatch):
+def test_list_switches_reports_in_use_by(tmp_path, db_session, monkeypatch):
     (tmp_path / ".config").mkdir()
     (tmp_path / ".config" / "system.conf").write_text('switch_list="public"\n')
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text('network0_type="virtio-net"\nnetwork0_switch="public"\n')
+    insert_guest(
+        db_session, "web1", datastore_path=tmp_path, networks=[{"type": "virtio-net", "switch": "public"}]
+    )
 
-    result = switches.list_switches([tmp_path])
+    result = switches.list_switches(db_session, [tmp_path])
 
     assert result[0].in_use_by == ["web1"]
 

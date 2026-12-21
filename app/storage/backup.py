@@ -8,6 +8,7 @@ from ruamel.yaml.comments import CommentedMap
 from sqlalchemy.orm import Session
 
 from ..config import resolve_datastore_path
+from . import guests as guests_storage
 from . import isos as isos_storage
 from . import settings as settings_storage
 
@@ -26,26 +27,35 @@ class BackupError(RuntimeError):
 
 
 def build_backup(session: Session) -> CommentedMap:
-    """The database-resident half of bhyad's config — vm_dirs/autostart
-    plus the ISO directory list. Per-VM settings (cpu, memory, disks,
-    networking) deliberately aren't included: those already live in each
-    guest's own vm-bhyve-compatible .conf file on disk, which is its own
-    backup unit (e.g. `zfs snapshot`). There's no disk-directory list
-    here — VM disks can be created at any host path now, picked via a
-    file-chooser dialog rather than a pre-registered list (see
-    app/host.py's list_directory_entries)."""
+    """The database-resident half of bhyad's config — vm_dirs plus the
+    ISO directory list, and autostart (now read straight off each
+    guest's own row, not a separate list — see app/storage/guests.py).
+
+    Per-VM settings (cpu, memory, disks, networking) deliberately aren't
+    included *yet* — TODO: now that those live in the database too
+    (guests/guest_disks/guest_networks), not a .conf file a filesystem
+    snapshot would capture, losing Postgres without a backup covering
+    them loses that config entirely even though the disk files
+    themselves are safe on ZFS. This needs its own "guests" section in
+    both build_backup and restore_yaml, with the same skip-and-warn
+    tolerance _replace_vm_dirs already uses — tracked as follow-up work,
+    not done in this pass.
+
+    There's no disk-directory list here — VM disks can be created at any
+    host path now, picked via a file-chooser dialog rather than a
+    pre-registered list (see app/host.py's list_directory_entries)."""
     data = CommentedMap(
         {
             "bhyad_backup_version": BACKUP_VERSION,
             "vm_dirs": settings_storage.get_vm_dirs(session),
-            "autostart": settings_storage.get_autostart_names(session),
+            "autostart": guests_storage.list_autostart_names(session),
             "iso_directories": isos_storage.list_iso_directories(session),
         }
     )
     data.yaml_set_start_comment(
         "bhyad config backup. Restore with POST /api/settings/restore.\n"
-        "Per-VM settings (cpu, memory, disks, networking) aren't here — those live\n"
-        "in each guest's own vm-bhyve-compatible .conf file on disk."
+        "Per-VM settings (cpu, memory, disks, networking) aren't here yet — see\n"
+        "build_backup's docstring."
     )
     return data
 
@@ -120,7 +130,13 @@ def restore_yaml(session: Session, text: str) -> RestoreResult:
     autostart = data.get("autostart") or []
     if not isinstance(autostart, list) or not all(isinstance(name, str) for name in autostart):
         raise BackupError("autostart must be a list of VM names")
-    settings_storage.set_setting(session, settings_storage.VM_LIST_KEY, " ".join(autostart))
+    for existing in guests_storage.list_autostart_names(session):
+        guests_storage.set_autostart(session, existing, False)
+    for name in autostart:
+        if guests_storage.get_guest(session, name) is not None:
+            guests_storage.set_autostart(session, name, True)
+        else:
+            warnings.append(f"autostart {name!r} has no matching VM — skipped")
 
     iso_directories = data.get("iso_directories") or []
     if not isinstance(iso_directories, list) or not all(isinstance(p, str) for p in iso_directories):
@@ -138,7 +154,7 @@ def restore_yaml(session: Session, text: str) -> RestoreResult:
 
     return RestoreResult(
         vm_dirs=settings_storage.get_vm_dirs(session),
-        autostart=settings_storage.get_autostart_names(session),
+        autostart=guests_storage.list_autostart_names(session),
         iso_directories=isos_storage.list_iso_directories(session),
         warnings=warnings,
     )

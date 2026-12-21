@@ -9,9 +9,12 @@ import subprocess
 import time
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
+from ..models import GuestDisk, GuestNetwork, GuestRecord
+from ..storage import guests as storage_guests
 from . import bhyve, netconf
-from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest
-from .parser import parse_conf, remove_conf_value, write_conf_value
+from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest, to_config_dict
 
 _PIDFILE = "bhyad.pid"
 _TAPFILE = "bhyad.taps"
@@ -19,6 +22,7 @@ _LOGFILE = "bhyad.log"
 _RUN_LOCK = "run.lock"
 _CONSOLE = "console"
 _SIZE_RE = re.compile(r"^[1-9]\d*[KMGTkmgt]$")
+_NETWORK_MAC_KEY_RE = re.compile(r"^network(\d+)_mac$")
 
 
 class VmActionError(RuntimeError):
@@ -37,16 +41,16 @@ def _allocate_disk_file(
     size: str,
     directory: str | None,
     filename: str | None = None,
-) -> tuple[Path, dict[str, str]]:
-    """Creates a sparse disk image and returns its .conf entries.
-    directory=None places it inside the guest's own directory (the normal
-    case, disk_dev left as the "file" default); otherwise it's created in
-    that directory instead — e.g. a separate pool/disk from the datastore
-    — with disk_dev="custom" and an absolute path. filename overrides the
-    auto-generated name ("disk{index}.img", or "{name}-disk{index}.img" in
-    the custom-directory case, since that directory may hold disks for
-    several guests) — same single-path-segment restriction as a directory-
-    picker's "New folder" name."""
+) -> tuple[Path, str, str, str]:
+    """Creates a sparse disk image and returns (path, type, dev, name)
+    for the caller to build a GuestDisk row from. directory=None places
+    it inside the guest's own directory (the normal case, dev="file");
+    otherwise it's created in that directory instead — e.g. a separate
+    pool/disk from the datastore — with dev="custom" and an absolute
+    path. filename overrides the auto-generated name ("disk{index}.img",
+    or "{name}-disk{index}.img" in the custom-directory case, since that
+    directory may hold disks for several guests) — same single-path-
+    segment restriction as a directory-picker's "New folder" name."""
     if filename is not None and (not filename or filename in (".", "..") or "/" in filename):
         raise VmActionError(action, name, f"{filename!r} is not a valid disk filename")
 
@@ -55,15 +59,12 @@ def _allocate_disk_file(
         if not disk_dir.is_dir():
             raise VmActionError(action, name, f"{directory!r} is not a directory on this host")
         disk_path = disk_dir / (filename or f"{name}-disk{index}.img")
-        conf = {
-            f"disk{index}_type": "virtio-blk",
-            f"disk{index}_dev": "custom",
-            f"disk{index}_name": str(disk_path),
-        }
+        disk_dev = "custom"
+        disk_name = str(disk_path)
     else:
         disk_name = filename or f"disk{index}.img"
         disk_path = guest_dir / disk_name
-        conf = {f"disk{index}_type": "virtio-blk", f"disk{index}_name": disk_name}
+        disk_dev = "file"
 
     if filename is not None and disk_path.exists():
         raise VmActionError(action, name, f"{disk_path} already exists")
@@ -73,10 +74,11 @@ def _allocate_disk_file(
     )
     if result.returncode != 0:
         raise VmActionError(action, name, f"failed to allocate disk: {result.stderr.strip()}")
-    return disk_path, conf
+    return disk_path, "virtio-blk", disk_dev, disk_name
 
 
 def create_guest(
+    session: Session,
     datastore_path: Path,
     name: str,
     *,
@@ -90,8 +92,10 @@ def create_guest(
     """Create a new UEFI guest: a datastore directory, one or more sparse
     disk images (each optionally in its own storage directory — see
     _allocate_disk_file), optionally an installer ISO attached as the next
-    disk (ahci-cd/custom), and a .conf written the same way `vm create`
-    would leave one (minus template support)."""
+    disk (ahci-cd/custom), and guests/guest_disks/guest_networks rows —
+    the database is the source of truth for all of this now; nothing is
+    written to a .conf file (see app/vmbhyve/migration.py for the only
+    code that still touches one, on explicit export)."""
     if not is_valid_name(name):
         raise VmActionError("create", name, "invalid guest name")
     for disk in disks:
@@ -106,6 +110,8 @@ def create_guest(
     if iso_path is not None and not Path(iso_path).is_file():
         raise VmActionError("create", name, f"{iso_path!r} does not exist")
 
+    if storage_guests.get_guest(session, name) is not None:
+        raise VmActionError("create", name, "already exists")
     guest_dir = datastore_path / name
     if guest_dir.exists():
         raise VmActionError("create", name, "already exists")
@@ -118,43 +124,54 @@ def create_guest(
 
     guest_dir.mkdir(parents=True)
     try:
-        conf: dict[str, str] = {
-            "loader": "uefi",
-            "cpu": cpu,
-            "memory": memory,
-            "uefi_vars": "yes",
-        }
-
+        disk_rows: list[GuestDisk] = []
         index = 0
         for disk in disks:
             existing_path = disk.get("existing_path")
             if existing_path:
-                conf[f"disk{index}_type"] = "virtio-blk"
-                conf[f"disk{index}_dev"] = "custom"
-                conf[f"disk{index}_name"] = existing_path
-            else:
-                _disk_path, disk_conf = _allocate_disk_file(
-                    "create", guest_dir, name, index, disk["size"], disk.get("directory"), disk.get("filename")
+                disk_rows.append(
+                    GuestDisk(
+                        guest_name=name, disk_index=index, type="virtio-blk", dev="custom", name=existing_path
+                    )
                 )
-                conf.update(disk_conf)
+            else:
+                disk_path, disk_type, disk_dev, disk_name = _allocate_disk_file(
+                    "create",
+                    guest_dir,
+                    name,
+                    index,
+                    disk["size"],
+                    disk.get("directory"),
+                    disk.get("filename"),
+                )
+                disk_rows.append(
+                    GuestDisk(guest_name=name, disk_index=index, type=disk_type, dev=disk_dev, name=disk_name)
+                )
             index += 1
         if iso_path is not None:
-            conf[f"disk{index}_type"] = "ahci-cd"
-            conf[f"disk{index}_dev"] = "custom"
-            conf[f"disk{index}_name"] = iso_path
+            disk_rows.append(
+                GuestDisk(guest_name=name, disk_index=index, type="ahci-cd", dev="custom", name=iso_path)
+            )
             index += 1
 
+        network_rows: list[GuestNetwork] = []
         if switch:
-            conf["network0_type"] = "virtio-net"
-            conf["network0_switch"] = switch
-        if graphics:
-            conf["graphics"] = "yes"
-            conf["graphics_res"] = "1920x1200"
-            conf["xhci_mouse"] = "yes"
+            network_rows.append(
+                GuestNetwork(guest_name=name, network_index=0, type="virtio-net", switch=switch)
+            )
 
-        conf_file = guest_dir / f"{name}.conf"
-        for key, value in conf.items():
-            write_conf_value(conf_file, key, value)
+        guest = GuestRecord(
+            name=name,
+            datastore_path=str(datastore_path),
+            cpu=cpu,
+            memory=memory,
+            loader="uefi",
+            uefi_vars=True,
+            graphics_enabled=graphics,
+            graphics_res="1920x1200" if graphics else None,
+            xhci_mouse=graphics,
+        )
+        storage_guests.insert_guest(session, guest, disk_rows, network_rows)
     except Exception:
         shutil.rmtree(guest_dir, ignore_errors=True)
         raise
@@ -163,66 +180,66 @@ def create_guest(
 _CPU_RE = re.compile(r"^[1-9]\d*$")
 
 
-def update_guest(datastore_path: Path, name: str, *, cpu: str | None, memory: str | None) -> None:
-    """Rewrite cpu/memory in a guest's .conf. Takes effect on the next
-    start — we only touch the config file, not any already-running bhyve
+def update_guest(session: Session, name: str, *, cpu: str | None, memory: str | None) -> None:
+    """Rewrite cpu/memory on a guest's row. Takes effect on the next
+    start — we only touch the database, not any already-running bhyve
     instance (changing a live VM's RAM/vCPU count isn't something bhyve
     supports short of a full restart anyway)."""
     if not is_valid_name(name):
         raise VmActionError("update", name, "invalid guest name")
 
-    conf_file = datastore_path / name / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("update", name, "guest not found")
 
     if cpu is not None:
         if not _CPU_RE.match(cpu):
             raise VmActionError("update", name, "cpu must be a positive integer")
-        write_conf_value(conf_file, "cpu", cpu)
+        row.cpu = cpu
     if memory is not None:
         if not _SIZE_RE.match(memory):
             raise VmActionError("update", name, "memory must look like 2G or 512M")
-        write_conf_value(conf_file, "memory", memory)
+        row.memory = memory
+    session.commit()
 
 
 def add_disk(
-    datastore_path: Path, name: str, *, size: str, directory: str | None = None, filename: str | None = None
+    session: Session, name: str, *, size: str, directory: str | None = None, filename: str | None = None
 ) -> str:
-    """Allocate a new sparse disk image and append it to the guest's .conf
-    as the next disk{N}, matching how create_guest lays out its disks.
-    Takes effect on the next start, same caveat as update_guest."""
+    """Allocate a new sparse disk image and append it to the guest as the
+    next disk{N}, matching how create_guest lays out its disks. Takes
+    effect on the next start, same caveat as update_guest."""
     if not is_valid_name(name):
         raise VmActionError("add-disk", name, "invalid guest name")
     if not _SIZE_RE.match(size):
         raise VmActionError("add-disk", name, "size must look like 20G or 512M")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("add-disk", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"disk{index}_name" in config:
-        index += 1
+    disks = storage_guests.list_disks(session, name)
+    index = max((d.disk_index for d in disks), default=-1) + 1
 
-    disk_path, disk_conf = _allocate_disk_file("add-disk", guest_dir, name, index, size, directory, filename)
+    disk_path, disk_type, disk_dev, disk_name = _allocate_disk_file(
+        "add-disk", guest_dir, name, index, size, directory, filename
+    )
     try:
-        for key, value in disk_conf.items():
-            write_conf_value(conf_file, key, value)
+        session.add(GuestDisk(guest_name=name, disk_index=index, type=disk_type, dev=disk_dev, name=disk_name))
+        session.commit()
     except Exception:
         disk_path.unlink(missing_ok=True)
         raise
-    return disk_conf[f"disk{index}_name"]
+    return disk_name
 
 
-def attach_iso(datastore_path: Path, name: str, *, iso_path: str, boot_first: bool = False) -> str:
+def attach_iso(session: Session, name: str, *, iso_path: str, boot_first: bool = False) -> str:
     """Attach an existing ISO as the next disk{N}, as an ahci-cd device
-    pointed straight at the file (disk{N}_dev="custom") — bhyve.py's disk
-    loop already handles this generically, it's the API layer that's new.
-    Takes effect on the next start. Whether iso_path is actually inside a
-    configured ISO repo directory is the caller's job (actions.py has no
-    DB access by design); this only checks the file exists.
+    pointed straight at the file (dev="custom"). Takes effect on the next
+    start. Whether iso_path is actually inside a configured ISO repo
+    directory is the caller's job (actions.py has no settings-DB access
+    by design); this only checks the file exists.
 
     boot_first forces this ISO to actually be tried before the guest's
     existing disks — plain PCI slot order isn't enough for that, since a
@@ -255,59 +272,58 @@ def attach_iso(datastore_path: Path, name: str, *, iso_path: str, boot_first: bo
     if not Path(iso_path).is_file():
         raise VmActionError("attach-iso", name, f"{iso_path!r} does not exist")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("attach-iso", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"disk{index}_name" in config:
-        index += 1
+    disks = storage_guests.list_disks(session, name)
+    index = len(disks)
 
     if boot_first:
-        for other_index in range(index):
-            write_conf_value(conf_file, f"disk{other_index}_opts", f"bootindex={other_index + 1}")
+        for disk in disks:
+            disk.opts = f"bootindex={disk.disk_index + 1}"
 
-    write_conf_value(conf_file, f"disk{index}_type", "ahci-cd")
-    write_conf_value(conf_file, f"disk{index}_dev", "custom")
-    write_conf_value(conf_file, f"disk{index}_name", iso_path)
+    session.add(
+        GuestDisk(
+            guest_name=name,
+            disk_index=index,
+            type="ahci-cd",
+            dev="custom",
+            name=iso_path,
+            opts="bootindex=0" if boot_first else None,
+        )
+    )
+    session.commit()
     if boot_first:
-        write_conf_value(conf_file, f"disk{index}_opts", "bootindex=0")
         (guest_dir / "uefi-vars.fd").unlink(missing_ok=True)
     return f"disk{index}"
 
 
-def attach_physical_disk(datastore_path: Path, name: str, *, device_path: str) -> str:
+def attach_physical_disk(session: Session, name: str, *, device_path: str) -> str:
     """Attach an existing block device as the next disk{N} — the same
-    disk_dev="custom" raw-passthrough shape immich's storage disk already
-    uses (disk1_type="virtio-blk", disk1_dev="custom", disk1_name=the
-    device path). device_path is expected to already be the caller's
-    resolved stable path (e.g. /dev/diskid/DISK-...., via
-    host.resolve_stable_path) — this function just writes it, the same
-    division of labor as attach_iso. Takes effect on the next start."""
+    dev="custom" raw-passthrough shape immich's storage disk already
+    uses. device_path is expected to already be the caller's resolved
+    stable path (e.g. /dev/diskid/DISK-...., via host.resolve_stable_path)
+    — this function just records it, the same division of labor as
+    attach_iso. Takes effect on the next start."""
     if not is_valid_name(name):
         raise VmActionError("attach-disk", name, "invalid guest name")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("attach-disk", name, "guest not found")
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"disk{index}_name" in config:
-        index += 1
-
-    write_conf_value(conf_file, f"disk{index}_type", "virtio-blk")
-    write_conf_value(conf_file, f"disk{index}_dev", "custom")
-    write_conf_value(conf_file, f"disk{index}_name", device_path)
+    disks = storage_guests.list_disks(session, name)
+    index = len(disks)
+    session.add(GuestDisk(guest_name=name, disk_index=index, type="virtio-blk", dev="custom", name=device_path))
+    session.commit()
     return f"disk{index}"
 
 
-def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> str:
+def attach_existing_disk(session: Session, name: str, *, disk_path: str) -> str:
     """Attach an existing virtio-blk disk image file as the next disk{N}
-    — the same disk_dev="custom" shape attach_physical_disk uses for a raw
+    — the same dev="custom" shape attach_physical_disk uses for a raw
     device, just for a regular file instead (e.g. one left over from a
     prior detach_disk, or copy_disk's destination). Takes effect on the
     next start. A plain detach_disk leaves the file alone regardless, same
@@ -321,49 +337,48 @@ def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> 
     if not Path(disk_path).is_file():
         raise VmActionError("attach-disk", name, f"{disk_path!r} does not exist")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("attach-disk", name, "guest not found")
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"disk{index}_name" in config:
-        index += 1
-
-    write_conf_value(conf_file, f"disk{index}_type", "virtio-blk")
-    write_conf_value(conf_file, f"disk{index}_dev", "custom")
-    write_conf_value(conf_file, f"disk{index}_name", disk_path)
+    disks = storage_guests.list_disks(session, name)
+    index = len(disks)
+    session.add(GuestDisk(guest_name=name, disk_index=index, type="virtio-blk", dev="custom", name=disk_path))
+    session.commit()
     return f"disk{index}"
 
 
-_DISK_CONF_SUFFIXES = ("type", "dev", "name", "opts")
-
-
-def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: bool = False) -> None:
-    """Remove disk{index} from a guest's .conf, renumbering any disks above
-    it down to close the gap (disk{index+1} becomes disk{index}, and so
-    on) — bhyve.py's disk loop assumes disk0, disk1, ... are contiguous,
-    so a middle one can't just be dropped in place.
+def detach_disk(session: Session, name: str, *, index: int, delete_file: bool = False) -> None:
+    """Remove disk{index}, renumbering any disks above it down to close
+    the gap (disk{index+1} becomes disk{index}, and so on) — bhyve.py's
+    disk loop assumes disk0, disk1, ... are contiguous, so a middle one
+    can't just be dropped in place. Renumbering is done as: delete the
+    target row and flush immediately (freeing its index), then shift each
+    row above it down by one, flushing after each individual update — the
+    (guest_name, disk_index) unique constraint is checked per-statement
+    by Postgres, not deferred to commit, so each slot must actually be
+    vacated before anything else claims it; batching these into one
+    flush/commit risks a transient collision depending on the order
+    SQLAlchemy happens to emit the UPDATEs in.
 
     Only allowed for any disk while the guest is stopped — a running
     guest's live bhyve process already has its own command line locked
-    in regardless of what the .conf says (same "takes effect on the next
-    start" as every other config change here), but renumbering while
-    it's up would leave the .conf not match what's actually running
-    until the next restart, which is confusing to reason about; simplest
-    to keep that always true by only allowing detaching the single
-    highest-numbered disk (no renumbering needed) while running.
+    in regardless of what the database says (same "takes effect on the
+    next start" as every other config change here), but renumbering
+    while it's up would leave the database not match what's actually
+    running until the next restart, which is confusing to reason about;
+    simplest to keep that always true by only allowing detaching the
+    single highest-numbered disk (no renumbering needed) while running.
 
     delete_file additionally deletes the underlying file — for any disk
-    that's actually a regular file: add_disk's own disk_dev="file"/unset
-    case, a disk_dev="custom" one bhyad allocated in some other
-    directory, or an existing disk attach_existing_disk was pointed at —
-    all indistinguishable from the .conf alone, but a plain is_file()
+    that's actually a regular file: add_disk's own dev="file" case, a
+    dev="custom" one bhyad allocated in some other directory, or an
+    existing disk attach_existing_disk was pointed at — all
+    indistinguishable from the database alone, but a plain is_file()
     check on whatever path bhyve.py would actually open settles it either
-    way. Never for an attached ISO (disk_type="ahci-cd") — that's a
-    shared repo file, never bhyad's to delete regardless of how confident
-    the check is — and a raw passthrough device falls out of the same
+    way. Never for an attached ISO (type="ahci-cd") — that's a shared
+    repo file, never bhyad's to delete regardless of how confident the
+    check is — and a raw passthrough device falls out of the same
     is_file() check for free (a character-special device node isn't one).
     Detach and Delete are deliberately two separate, explicit actions
     rather than one inferring the other: a plain detach (delete_file=
@@ -371,43 +386,36 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
     if not is_valid_name(name):
         raise VmActionError("detach-disk", name, "invalid guest name")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("detach-disk", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
 
-    config = parse_conf(conf_file)
-    if f"disk{index}_name" not in config:
+    disks = storage_guests.list_disks(session, name)
+    target = next((d for d in disks if d.disk_index == index), None)
+    if target is None:
         raise VmActionError("detach-disk", name, f"disk{index} does not exist")
 
-    highest = index
-    while f"disk{highest + 1}_name" in config:
-        highest += 1
-
+    highest = max(d.disk_index for d in disks)
     if highest != index:
-        guest = load_guest(datastore_path, name)
+        guest = load_guest(session, name)
         if guest is not None and guest.status == GuestStatus.RUNNING:
             raise VmActionError(
                 "detach-disk", name, f"disk{index} isn't the last disk — detach disk{index + 1}+ first"
             )
 
-    disk_type = config.get(f"disk{index}_type", "virtio-blk")
-    disk_dev = config.get(f"disk{index}_dev", "file")
-    disk_name = config.get(f"disk{index}_name", "")
+    disk_type = target.type
+    disk_dev = target.dev
+    disk_name = target.name
 
+    remaining = {d.disk_index: d for d in disks if d is not target}
+    session.delete(target)
+    session.flush()
     for shift_index in range(index, highest):
-        for suffix in _DISK_CONF_SUFFIXES:
-            source_key = f"disk{shift_index + 1}_{suffix}"
-            target_key = f"disk{shift_index}_{suffix}"
-            if source_key in config:
-                write_conf_value(conf_file, target_key, config[source_key])
-            elif target_key in config:
-                remove_conf_value(conf_file, target_key)
-
-    for suffix in _DISK_CONF_SUFFIXES:
-        key = f"disk{highest}_{suffix}"
-        if key in config:
-            remove_conf_value(conf_file, key)
+        disk = remaining[shift_index + 1]
+        disk.disk_index = shift_index
+        session.flush()
+    session.commit()
 
     if delete_file and disk_type != "ahci-cd" and disk_name:
         disk_path = Path(bhyve._disk_path(guest_dir, disk_name, disk_dev))
@@ -416,10 +424,10 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
 
 
 def destroy_guest(
-    datastore_path: Path, name: str, *, delete_disk_indexes: frozenset[int] = frozenset()
+    session: Session, name: str, *, delete_disk_indexes: frozenset[int] = frozenset()
 ) -> None:
-    """Permanently deletes a guest: its .conf and the vm-bhyve runtime
-    bookkeeping a stop leaves behind.
+    """Permanently deletes a guest: its database rows and the vm-bhyve
+    runtime bookkeeping a stop leaves behind.
 
     Each disk is either deleted too (if its index is in
     delete_disk_indexes) or preserved — moved out of guest_dir first if
@@ -428,8 +436,8 @@ def destroy_guest(
     directory) so it survives guest_dir being removed; a disk already
     living elsewhere (a custom directory, or one explicitly attached)
     just stays exactly where it is either way. An attached ISO
-    (disk_type="ahci-cd") is never touched regardless, even if listed —
-    a shared repo file, never bhyad's to delete or move — and neither is
+    (type="ahci-cd") is never touched regardless, even if listed — a
+    shared repo file, never bhyad's to delete or move — and neither is
     anything that isn't actually a regular file (a raw passthrough
     device), same is_file() gate detach_disk's delete_file uses; being
     "moved" is moot for one of those anyway, since it was never inside
@@ -442,35 +450,31 @@ def destroy_guest(
     if not is_valid_name(name):
         raise VmActionError("destroy", name, "invalid guest name")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("destroy", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
+    datastore_path = Path(row.datastore_path)
 
     try:
         _ensure_stopped(name, guest_dir)
     except VmActionError as exc:
         raise VmActionError("destroy", name, "guest is running — stop it first") from exc
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"disk{index}_name" in config:
-        disk_type = config.get(f"disk{index}_type", "virtio-blk")
-        disk_dev = config.get(f"disk{index}_dev", "file")
-        disk_name = config.get(f"disk{index}_name", "")
-        if disk_type != "ahci-cd" and disk_name:
-            disk_path = Path(bhyve._disk_path(guest_dir, disk_name, disk_dev))
+    for disk in storage_guests.list_disks(session, name):
+        if disk.type != "ahci-cd" and disk.name:
+            disk_path = Path(bhyve._disk_path(guest_dir, disk.name, disk.dev))
             if disk_path.is_file():
-                if index in delete_disk_indexes:
+                if disk.disk_index in delete_disk_indexes:
                     disk_path.unlink(missing_ok=True)
                 elif disk_path.is_relative_to(guest_dir):
-                    shutil.move(str(disk_path), str(datastore_path / f"{name}-disk{index}.img"))
-        index += 1
+                    shutil.move(str(disk_path), str(datastore_path / f"{name}-disk{disk.disk_index}.img"))
 
+    storage_guests.delete_guest(session, name)
     shutil.rmtree(guest_dir)
 
 
-def add_network(datastore_path: Path, name: str, *, switch: str | None) -> str:
+def add_network(session: Session, name: str, *, switch: str | None) -> str:
     """Append a new virtio-net interface as the next networkN. No MAC is
     written — bhyve.py's build_plan already generates and persists one
     the first time this guest starts, same as a freshly created guest's
@@ -478,8 +482,8 @@ def add_network(datastore_path: Path, name: str, *, switch: str | None) -> str:
     if not is_valid_name(name):
         raise VmActionError("add-network", name, "invalid guest name")
 
-    conf_file = datastore_path / name / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("add-network", name, "guest not found")
 
     if switch:
@@ -488,42 +492,41 @@ def add_network(datastore_path: Path, name: str, *, switch: str | None) -> str:
         except netconf.NetworkError as exc:
             raise VmActionError("add-network", name, str(exc)) from exc
 
-    config = parse_conf(conf_file)
-    index = 0
-    while f"network{index}_type" in config:
-        index += 1
-
-    write_conf_value(conf_file, f"network{index}_type", "virtio-net")
-    if switch:
-        write_conf_value(conf_file, f"network{index}_switch", switch)
+    networks = storage_guests.list_networks(session, name)
+    index = max((n.network_index for n in networks), default=-1) + 1
+    session.add(GuestNetwork(guest_name=name, network_index=index, type="virtio-net", switch=switch))
+    session.commit()
     return f"network{index}"
 
 
-def remove_network(datastore_path: Path, name: str, *, index: int) -> None:
-    """Remove networkN from a guest's .conf. Only the highest-numbered
-    interface can be removed — same contiguous-index reasoning as
-    detach_disk. Nothing to clean up on disk (no file backs a network
-    interface); a tap device only exists while the guest is running, and
-    that's torn down by the normal stop/next-start cleanup path already."""
+def remove_network(session: Session, name: str, *, index: int) -> None:
+    """Remove networkN. Only the highest-numbered interface can be
+    removed — same contiguous-index reasoning as detach_disk, just never
+    needed partial renumbering support since nothing's ever let you
+    remove from the middle. Nothing to clean up on disk (no file backs a
+    network interface); a tap device only exists while the guest is
+    running, and that's torn down by the normal stop/next-start cleanup
+    path already."""
     if not is_valid_name(name):
         raise VmActionError("remove-network", name, "invalid guest name")
 
-    conf_file = datastore_path / name / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("remove-network", name, "guest not found")
 
-    config = parse_conf(conf_file)
-    if f"network{index}_type" not in config:
+    networks = storage_guests.list_networks(session, name)
+    target = next((n for n in networks if n.network_index == index), None)
+    if target is None:
         raise VmActionError("remove-network", name, f"network{index} does not exist")
-    if f"network{index + 1}_type" in config:
+    highest = max(n.network_index for n in networks)
+    if highest != index:
         raise VmActionError(
-            "remove-network", name,
+            "remove-network",
+            name,
             f"network{index} isn't the last interface — remove network{index + 1}+ first",
         )
-
-    for key in (f"network{index}_type", f"network{index}_switch", f"network{index}_mac"):
-        if key in config:
-            remove_conf_value(conf_file, key)
+    session.delete(target)
+    session.commit()
 
 
 def _vmm_exists(name: str) -> bool:
@@ -609,16 +612,19 @@ _MAX_START_ATTEMPTS = 3
 _START_SETTLE_SECONDS = 0.4
 
 
-def start_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False) -> None:
+def start_guest(session: Session, name: str, *, wait_for_vnc: bool = False) -> None:
     if not is_valid_name(name):
         raise VmActionError("start", name, "invalid guest name")
 
-    guest_dir = datastore_path / name
-    conf_file = guest_dir / f"{name}.conf"
-    if not conf_file.is_file():
+    row = storage_guests.get_guest(session, name)
+    if row is None:
         raise VmActionError("start", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
+    datastore_path = Path(row.datastore_path)
 
-    config = parse_conf(conf_file)
+    networks = storage_guests.list_networks(session, name)
+    config = to_config_dict(row, storage_guests.list_disks(session, name), networks)
+
     _ensure_stopped(name, guest_dir)
     log_path = guest_dir / _LOGFILE
 
@@ -628,12 +634,21 @@ def start_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False) 
         except bhyve.LaunchPlanError as exc:
             raise VmActionError("start", name, str(exc)) from exc
 
+        dirty = False
         if plan.uuid_generated:
-            write_conf_value(conf_file, "uuid", plan.uuid)
+            row.uuid = plan.uuid
             config["uuid"] = plan.uuid
-        for key, value in plan.mac_updates.items():
-            write_conf_value(conf_file, key, value)
-            config[key] = value
+            dirty = True
+        if plan.mac_updates:
+            by_index = {n.network_index: n for n in networks}
+            for key, value in plan.mac_updates.items():
+                config[key] = value
+                match = _NETWORK_MAC_KEY_RE.match(key)
+                if match and int(match.group(1)) in by_index:
+                    by_index[int(match.group(1))].mac = value
+                    dirty = True
+        if dirty:
+            session.commit()
 
         taps: list[str] = []
         network_devices: list[str] = []
@@ -714,11 +729,14 @@ def _find_live_pid(guest_dir: Path, name: str) -> int | None:
     return None
 
 
-def stop_guest(datastore_path: Path, name: str) -> None:
+def stop_guest(session: Session, name: str) -> None:
     if not is_valid_name(name):
         raise VmActionError("stop", name, "invalid guest name")
 
-    guest_dir = datastore_path / name
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError("stop", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
     if not _vmm_exists(name):
         raise VmActionError("stop", name, "not running")
 
@@ -746,7 +764,7 @@ def stop_guest(datastore_path: Path, name: str) -> None:
         pass
 
 
-def force_poweroff(datastore_path: Path, name: str) -> None:
+def force_poweroff(session: Session, name: str) -> None:
     """Hard power off: `bhyvectl --force-poweroff`, bypassing guest
     cooperation entirely — for a guest that ignores stop_guest's graceful
     ACPI power button event (e.g. a live installer environment with no
@@ -764,10 +782,14 @@ def force_poweroff(datastore_path: Path, name: str) -> None:
     on the next start anyway."""
     if not is_valid_name(name):
         raise VmActionError("poweroff", name, "invalid guest name")
+
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError("poweroff", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
     if not _vmm_exists(name):
         raise VmActionError("poweroff", name, "not running")
 
-    guest_dir = datastore_path / name
     pid = _find_live_pid(guest_dir, name)
     if pid is None:
         subprocess.run(["bhyvectl", f"--vm={name}", "--destroy"], capture_output=True, timeout=10)
@@ -793,14 +815,14 @@ _RESTART_POLL_SECONDS = 1.0
 _RESTART_TIMEOUT_SECONDS = 30.0
 
 
-def restart_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False) -> None:
+def restart_guest(session: Session, name: str, *, wait_for_vnc: bool = False) -> None:
     """Soft restart: the same graceful ACPI power button event stop_guest
     already sends, then waits for the guest to actually finish powering
     off before starting it again. Deliberately doesn't escalate to a hard
     power off if the guest ignores ACPI within the timeout — that's a
     separate, more destructive action (force_poweroff) the caller chooses
     explicitly, not something a "restart" should silently reach for."""
-    stop_guest(datastore_path, name)
+    stop_guest(session, name)
 
     deadline = time.monotonic() + _RESTART_TIMEOUT_SECONDS
     while _vmm_exists(name):
@@ -813,4 +835,4 @@ def restart_guest(datastore_path: Path, name: str, *, wait_for_vnc: bool = False
             )
         time.sleep(_RESTART_POLL_SECONDS)
 
-    start_guest(datastore_path, name, wait_for_vnc=wait_for_vnc)
+    start_guest(session, name, wait_for_vnc=wait_for_vnc)

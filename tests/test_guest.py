@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.vmbhyve import guest as guest_module
+from tests.conftest import insert_guest
 
 
 def _fake_run(returncode: int, stdout: str):
@@ -126,22 +127,14 @@ def test_guest_process_state_gone_for_a_different_guest(monkeypatch):
     assert guest_module.guest_process_state(1234, "web1") == "gone"
 
 
-def _make_guest(guest_dir, conf_text):
-    guest_dir.mkdir()
-    (guest_dir / f"{guest_dir.name}.conf").write_text(conf_text)
-    g = guest_module.load_guest(guest_dir.parent, guest_dir.name)
-    assert g is not None
-    return g
-
-
-def test_disks_reports_size_and_dev(tmp_path):
+def test_disks_reports_size_and_dev(tmp_path, db_session):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
     (guest_dir / "disk0.img").write_bytes(b"x" * 1024)
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\ndisk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    insert_guest(
+        db_session, "web1", datastore_path=tmp_path, disks=[{"type": "virtio-blk", "name": "disk0.img"}]
     )
-    g = guest_module.load_guest(tmp_path, "web1")
+    g = guest_module.load_guest(db_session, "web1")
     assert g is not None
 
     assert g.disks == [
@@ -149,18 +142,19 @@ def test_disks_reports_size_and_dev(tmp_path):
     ]
 
 
-def test_disks_custom_dev_resolves_absolute_path(tmp_path, tmp_path_factory):
+def test_disks_custom_dev_resolves_absolute_path(tmp_path, tmp_path_factory, db_session):
     other = tmp_path_factory.mktemp("otherpool")
     disk = other / "web1-disk1.img"
     disk.write_bytes(b"x" * 2048)
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\n'
-        'disk0_type="virtio-blk"\ndisk0_dev="custom"\n'
-        f'disk0_name="{disk}"\n'
+    insert_guest(
+        db_session,
+        "web1",
+        datastore_path=tmp_path,
+        disks=[{"type": "virtio-blk", "dev": "custom", "name": str(disk)}],
     )
-    g = guest_module.load_guest(tmp_path, "web1")
+    g = guest_module.load_guest(db_session, "web1")
     assert g is not None
 
     assert g.disks == [
@@ -168,27 +162,31 @@ def test_disks_custom_dev_resolves_absolute_path(tmp_path, tmp_path_factory):
     ]
 
 
-def test_disks_missing_file_has_no_size(tmp_path):
+def test_disks_missing_file_has_no_size(tmp_path, db_session):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\ndisk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+    insert_guest(
+        db_session, "web1", datastore_path=tmp_path, disks=[{"type": "virtio-blk", "name": "disk0.img"}]
     )
-    g = guest_module.load_guest(tmp_path, "web1")
+    g = guest_module.load_guest(db_session, "web1")
     assert g is not None
 
     assert g.disks[0].size_bytes is None
 
 
-def test_networks_and_switches(tmp_path):
+def test_networks_and_switches(tmp_path, db_session):
     guest_dir = tmp_path / "web1"
     guest_dir.mkdir()
-    (guest_dir / "web1.conf").write_text(
-        'cpu="2"\nmemory="1G"\n'
-        'network0_type="virtio-net"\nnetwork0_switch="public"\nnetwork0_mac="58:9c:fc:00:00:01"\n'
-        'network1_type="virtio-net"\nnetwork1_switch="dmz"\n'
+    insert_guest(
+        db_session,
+        "web1",
+        datastore_path=tmp_path,
+        networks=[
+            {"type": "virtio-net", "switch": "public", "mac": "58:9c:fc:00:00:01"},
+            {"type": "virtio-net", "switch": "dmz"},
+        ],
     )
-    g = guest_module.load_guest(tmp_path, "web1")
+    g = guest_module.load_guest(db_session, "web1")
     assert g is not None
 
     assert g.networks == [
@@ -198,41 +196,28 @@ def test_networks_and_switches(tmp_path):
     assert g.switches == ["public", "dmz"]
 
 
-def test_list_guests_aggregates_across_datastores(tmp_path_factory):
+def test_list_guests_aggregates_across_datastores(tmp_path_factory, db_session):
     ds1 = tmp_path_factory.mktemp("ds1")
     ds2 = tmp_path_factory.mktemp("ds2")
-    _make_guest(ds1 / "web1", 'cpu="2"\nmemory="1G"\n')
-    _make_guest(ds2 / "web2", 'cpu="4"\nmemory="2G"\n')
+    insert_guest(db_session, "web1", datastore_path=ds1)
+    insert_guest(db_session, "web2", datastore_path=ds2, cpu="4", memory="2G")
 
-    guests = guest_module.list_guests([ds1, ds2])
+    guests = guest_module.list_guests(db_session)
 
     assert [g.name for g in guests] == ["web1", "web2"]  # sorted by name
 
 
-def test_list_guests_same_name_in_two_datastores_first_wins(tmp_path_factory):
+def test_find_guest_datastore_searches_in_order(tmp_path_factory, db_session):
     ds1 = tmp_path_factory.mktemp("ds1")
     ds2 = tmp_path_factory.mktemp("ds2")
-    _make_guest(ds1 / "web1", 'cpu="2"\nmemory="1G"\n')
-    _make_guest(ds2 / "web1", 'cpu="4"\nmemory="4G"\n')
+    insert_guest(db_session, "web2", datastore_path=ds2)
 
-    guests = guest_module.list_guests([ds1, ds2])
-
-    assert len(guests) == 1
-    assert guests[0].cpu == "2"  # ds1 (listed first) wins
+    assert guest_module.find_guest_datastore(db_session, "web2") == ds2
+    assert guest_module.find_guest_datastore(db_session, "missing") is None
 
 
-def test_find_guest_datastore_searches_in_order(tmp_path_factory):
-    ds1 = tmp_path_factory.mktemp("ds1")
-    ds2 = tmp_path_factory.mktemp("ds2")
-    _make_guest(ds2 / "web2", 'cpu="2"\nmemory="1G"\n')
-
-    assert guest_module.find_guest_datastore([ds1, ds2], "web2") == ds2
-    assert guest_module.find_guest_datastore([ds1, ds2], "missing") is None
-
-
-def test_find_guest_datastore_rejects_invalid_name(tmp_path_factory):
-    ds1 = tmp_path_factory.mktemp("ds1")
-    assert guest_module.find_guest_datastore([ds1], "../etc") is None
+def test_find_guest_datastore_rejects_invalid_name(db_session):
+    assert guest_module.find_guest_datastore(db_session, "../etc") is None
 
 
 def test_is_running_false_and_reaps_zombie_process(monkeypatch):
