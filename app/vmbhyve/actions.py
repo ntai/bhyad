@@ -310,9 +310,12 @@ def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> 
     — the same disk_dev="custom" shape attach_physical_disk uses for a raw
     device, just for a regular file instead (e.g. one left over from a
     prior detach_disk, or copy_disk's destination). Takes effect on the
-    next start. detach_disk already treats any disk_dev="custom" entry as
-    not its to delete, so detaching this again later leaves the file
-    alone, same as a physical disk or an attached ISO."""
+    next start. A plain detach_disk leaves the file alone regardless, same
+    as any other disk — detach_disk's delete_file=True *can* delete it
+    too, though, since it really is a regular file bhyad can tell is safe
+    to remove (unlike an ISO or a raw passthrough device) — the caller
+    explicitly chose to attach it, so deleting it later is just as
+    deliberate a choice."""
     if not is_valid_name(name):
         raise VmActionError("attach-disk", name, "invalid guest name")
     if not Path(disk_path).is_file():
@@ -352,16 +355,19 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
     to keep that always true by only allowing detaching the single
     highest-numbered disk (no renumbering needed) while running.
 
-    delete_file additionally deletes the underlying file — but only for a
-    bhyad-allocated sparse file (add_disk's disk_dev="file"/unset); any
-    disk_dev="custom" path is always left alone regardless, since that's
-    never bhyad's to delete on its own say-so (an ISO repo file, a raw
-    passthrough device like immich's, or an existing disk the caller
-    explicitly chose to attach as-is via attach_existing_disk) — only the
-    .conf entry is ours there. Detach and Delete are deliberately two
-    separate, explicit actions rather than one inferring the other: a
-    plain detach (delete_file=False) never touches the file, keeping it
-    around to reattach later."""
+    delete_file additionally deletes the underlying file — for any disk
+    that's actually a regular file: add_disk's own disk_dev="file"/unset
+    case, a disk_dev="custom" one bhyad allocated in some other
+    directory, or an existing disk attach_existing_disk was pointed at —
+    all indistinguishable from the .conf alone, but a plain is_file()
+    check on whatever path bhyve.py would actually open settles it either
+    way. Never for an attached ISO (disk_type="ahci-cd") — that's a
+    shared repo file, never bhyad's to delete regardless of how confident
+    the check is — and a raw passthrough device falls out of the same
+    is_file() check for free (a character-special device node isn't one).
+    Detach and Delete are deliberately two separate, explicit actions
+    rather than one inferring the other: a plain detach (delete_file=
+    False) never touches the file, keeping it around to reattach later."""
     if not is_valid_name(name):
         raise VmActionError("detach-disk", name, "invalid guest name")
 
@@ -385,6 +391,7 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
                 "detach-disk", name, f"disk{index} isn't the last disk — detach disk{index + 1}+ first"
             )
 
+    disk_type = config.get(f"disk{index}_type", "virtio-blk")
     disk_dev = config.get(f"disk{index}_dev", "file")
     disk_name = config.get(f"disk{index}_name", "")
 
@@ -402,8 +409,10 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
         if key in config:
             remove_conf_value(conf_file, key)
 
-    if delete_file and disk_dev != "custom" and disk_name:
-        (guest_dir / disk_name).unlink(missing_ok=True)
+    if delete_file and disk_type != "ahci-cd" and disk_name:
+        disk_path = Path(bhyve._disk_path(guest_dir, disk_name, disk_dev))
+        if disk_path.is_file():
+            disk_path.unlink(missing_ok=True)
 
 
 def destroy_guest(datastore_path: Path, name: str) -> None:

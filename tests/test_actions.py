@@ -944,11 +944,10 @@ def test_detach_disk_leaves_custom_dev_file_alone(guest, tmp_path):
     assert iso.exists()
 
 
-def test_detach_disk_delete_file_still_leaves_custom_dev_file_alone(guest, tmp_path):
-    # delete_file only ever applies to a bhyad-allocated sparse file — an
-    # ISO, a physical passthrough device, or an existing disk the caller
-    # chose to attach as-is are never bhyad's to delete, no matter which
-    # button was clicked.
+def test_detach_disk_delete_file_still_leaves_attached_iso_alone(guest, tmp_path):
+    # An ISO is a shared repo file, never bhyad's to delete, no matter
+    # which button was clicked — the one case excluded regardless of
+    # disk_dev or whether the path happens to be a regular file.
     datastore_path, guest_dir = guest
     iso = tmp_path / "ubuntu.iso"
     iso.write_bytes(b"x")
@@ -962,6 +961,54 @@ def test_detach_disk_delete_file_still_leaves_custom_dev_file_alone(guest, tmp_p
     conf = (guest_dir / "web1.conf").read_text()
     assert "disk0_name" not in conf
     assert iso.exists()
+
+
+def test_detach_disk_delete_file_removes_custom_dir_virtio_blk_disk(guest, tmp_path_factory):
+    # A bhyad-allocated disk in a custom directory is disk_dev="custom"
+    # too (indistinguishable from an attached-existing disk by that field
+    # alone), but it's still a regular file bhyad can safely delete.
+    datastore_path, guest_dir = guest
+    other_dir = tmp_path_factory.mktemp("otherpool")
+    disk_file = other_dir / "web1-disk0.img"
+    disk_file.write_bytes(b"x" * 10)
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + f'disk0_type="virtio-blk"\ndisk0_dev="custom"\ndisk0_name="{disk_file}"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
+
+    assert not disk_file.exists()
+
+
+def test_detach_disk_delete_file_removes_attached_existing_disk(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    existing = tmp_path / "reused.img"
+    existing.write_bytes(b"x" * 10)
+    actions.attach_existing_disk(datastore_path, "web1", disk_path=str(existing))
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
+
+    assert not existing.exists()
+
+
+def test_detach_disk_delete_file_only_removes_regular_files(guest, tmp_path):
+    # Stands in for a raw passthrough device: disk_dev="custom" pointing
+    # at something that isn't a regular file. delete_file's is_file()
+    # gate must leave it alone regardless.
+    datastore_path, guest_dir = guest
+    not_a_file = tmp_path / "devicelike"
+    not_a_file.mkdir()
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + f'disk0_type="virtio-blk"\ndisk0_dev="custom"\ndisk0_name="{not_a_file}"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert "disk0_name" not in conf
+    assert not_a_file.exists()
 
 
 def test_detach_disk_requires_highest_index_while_running(guest, monkeypatch):

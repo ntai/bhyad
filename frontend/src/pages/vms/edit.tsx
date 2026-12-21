@@ -280,10 +280,10 @@ export function VmEditPage() {
                     >
                       Detach
                     </Button>
-                    {disk.dev !== "custom" && (
+                    {disk.type !== "ahci-cd" && (
                       <Popconfirm
                         title={`Delete disk${disk.index}?`}
-                        description="Deletes the underlying disk image file — this can't be undone."
+                        description={`Deletes ${disk.name} — this can't be undone. (A raw passthrough device is left alone regardless.)`}
                         disabled={!canDetach}
                         onConfirm={() =>
                           vm && detachDisk.mutate({ name: vm.name, index: disk.index, deleteFile: true })
