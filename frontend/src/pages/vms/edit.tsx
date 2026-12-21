@@ -261,10 +261,10 @@ export function VmEditPage() {
                 </Button>
               )}
               {(() => {
-                const canDetach = disk.index === lastDiskIndex;
+                const canDetach = disk.index === lastDiskIndex || !running;
                 const blockedTitle = canDetach
                   ? undefined
-                  : `detach disk${lastDiskIndex}+ first — only the highest-numbered disk can be detached`;
+                  : `detach disk${lastDiskIndex}+ first, or stop the VM — any disk can be detached once it's stopped`;
                 return (
                   <>
                     <Button

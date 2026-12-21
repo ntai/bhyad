@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import bhyve, netconf
-from .guest import guest_process_state, is_valid_name
+from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest
 from .parser import parse_conf, remove_conf_value, write_conf_value
 
 _PIDFILE = "bhyad.pid"
@@ -334,11 +334,23 @@ def attach_existing_disk(datastore_path: Path, name: str, *, disk_path: str) -> 
     return f"disk{index}"
 
 
+_DISK_CONF_SUFFIXES = ("type", "dev", "name", "opts")
+
+
 def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: bool = False) -> None:
-    """Remove disk{index} from a guest's .conf. Only the highest-numbered
-    disk can be detached — bhyve.py's disk loop assumes disk0, disk1, ...
-    are contiguous, so removing one from the middle would need the rest
-    renumbered; simplest to just require detaching in reverse order.
+    """Remove disk{index} from a guest's .conf, renumbering any disks above
+    it down to close the gap (disk{index+1} becomes disk{index}, and so
+    on) — bhyve.py's disk loop assumes disk0, disk1, ... are contiguous,
+    so a middle one can't just be dropped in place.
+
+    Only allowed for any disk while the guest is stopped — a running
+    guest's live bhyve process already has its own command line locked
+    in regardless of what the .conf says (same "takes effect on the next
+    start" as every other config change here), but renumbering while
+    it's up would leave the .conf not match what's actually running
+    until the next restart, which is confusing to reason about; simplest
+    to keep that always true by only allowing detaching the single
+    highest-numbered disk (no renumbering needed) while running.
 
     delete_file additionally deletes the underlying file — but only for a
     bhyad-allocated sparse file (add_disk's disk_dev="file"/unset); any
@@ -361,15 +373,32 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
     config = parse_conf(conf_file)
     if f"disk{index}_name" not in config:
         raise VmActionError("detach-disk", name, f"disk{index} does not exist")
-    if f"disk{index + 1}_name" in config:
-        raise VmActionError(
-            "detach-disk", name, f"disk{index} isn't the last disk — detach disk{index + 1}+ first"
-        )
+
+    highest = index
+    while f"disk{highest + 1}_name" in config:
+        highest += 1
+
+    if highest != index:
+        guest = load_guest(datastore_path, name)
+        if guest is not None and guest.status == GuestStatus.RUNNING:
+            raise VmActionError(
+                "detach-disk", name, f"disk{index} isn't the last disk — detach disk{index + 1}+ first"
+            )
 
     disk_dev = config.get(f"disk{index}_dev", "file")
     disk_name = config.get(f"disk{index}_name", "")
 
-    for key in (f"disk{index}_type", f"disk{index}_dev", f"disk{index}_name", f"disk{index}_opts"):
+    for shift_index in range(index, highest):
+        for suffix in _DISK_CONF_SUFFIXES:
+            source_key = f"disk{shift_index + 1}_{suffix}"
+            target_key = f"disk{shift_index}_{suffix}"
+            if source_key in config:
+                write_conf_value(conf_file, target_key, config[source_key])
+            elif target_key in config:
+                remove_conf_value(conf_file, target_key)
+
+    for suffix in _DISK_CONF_SUFFIXES:
+        key = f"disk{highest}_{suffix}"
         if key in config:
             remove_conf_value(conf_file, key)
 

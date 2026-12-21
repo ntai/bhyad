@@ -964,7 +964,7 @@ def test_detach_disk_delete_file_still_leaves_custom_dev_file_alone(guest, tmp_p
     assert iso.exists()
 
 
-def test_detach_disk_requires_highest_index(guest, tmp_path):
+def test_detach_disk_requires_highest_index_while_running(guest, monkeypatch):
     datastore_path, guest_dir = guest
     (guest_dir / "disk0.img").write_bytes(b"x")
     (guest_dir / "disk1.img").write_bytes(b"x")
@@ -973,9 +973,83 @@ def test_detach_disk_requires_highest_index(guest, tmp_path):
         + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
         'disk1_type="virtio-blk"\ndisk1_name="disk1.img"\n'
     )
+    monkeypatch.setattr(
+        actions,
+        "load_guest",
+        lambda datastore_path, name: type("FakeGuest", (), {"status": actions.GuestStatus.RUNNING})(),
+    )
 
     with pytest.raises(actions.VmActionError, match="isn't the last disk"):
         actions.detach_disk(datastore_path, "web1", index=0)
+
+
+def test_detach_disk_renumbers_higher_disk_when_stopped(guest):
+    # The guest fixture's guest is never actually running (no real
+    # /dev/vmm device for it), so detaching a non-last disk here exercises
+    # the stopped-guest renumbering path with no mocking needed.
+    datastore_path, guest_dir = guest
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+        'disk1_type="virtio-blk"\ndisk1_dev="custom"\ndisk1_name="/zfs2/extra/disk1.img"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_type="virtio-blk"' in conf
+    assert 'disk0_dev="custom"' in conf
+    assert 'disk0_name="/zfs2/extra/disk1.img"' in conf
+    assert "disk1_type" not in conf
+    assert "disk1_dev" not in conf
+    assert "disk1_name" not in conf
+    # Only the detached disk's own (bhyad-owned) file was ever a candidate
+    # for deletion, and delete_file wasn't even set — it's untouched.
+    assert (guest_dir / "disk0.img").exists()
+
+
+def test_detach_disk_renumbers_multiple_higher_disks(guest, tmp_path):
+    datastore_path, guest_dir = guest
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    (guest_dir / "disk1.img").write_bytes(b"x")
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+        'disk1_type="virtio-blk"\ndisk1_name="disk1.img"\n'
+        f'disk2_type="ahci-cd"\ndisk2_dev="custom"\ndisk2_name="{iso}"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0)
+
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_name="disk1.img"' in conf
+    assert 'disk1_type="ahci-cd"' in conf
+    assert 'disk1_dev="custom"' in conf
+    assert f'disk1_name="{iso}"' in conf
+    assert "disk2_type" not in conf
+    assert "disk2_dev" not in conf
+    assert "disk2_name" not in conf
+
+
+def test_detach_disk_delete_file_with_renumbering_only_deletes_detached_file(guest):
+    datastore_path, guest_dir = guest
+    (guest_dir / "disk0.img").write_bytes(b"x" * 5)
+    (guest_dir / "disk1.img").write_bytes(b"x" * 5)
+    (guest_dir / "web1.conf").write_text(
+        (guest_dir / "web1.conf").read_text()
+        + 'disk0_type="virtio-blk"\ndisk0_name="disk0.img"\n'
+        'disk1_type="virtio-blk"\ndisk1_name="disk1.img"\n'
+    )
+
+    actions.detach_disk(datastore_path, "web1", index=0, delete_file=True)
+
+    assert not (guest_dir / "disk0.img").exists()
+    assert (guest_dir / "disk1.img").exists()
+    conf = (guest_dir / "web1.conf").read_text()
+    assert 'disk0_name="disk1.img"' in conf
 
 
 def test_detach_disk_missing_index_raises(guest):
