@@ -260,42 +260,53 @@ export function VmEditPage() {
                   Copy
                 </Button>
               )}
-              {disk.index === lastDiskIndex && (
-                <>
-                  <Button
-                    size="small"
-                    loading={
-                      detachDisk.isPending &&
-                      detachDisk.variables?.index === disk.index &&
-                      !detachDisk.variables?.deleteFile
-                    }
-                    onClick={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
-                  >
-                    Detach
-                  </Button>
-                  {disk.dev !== "custom" && (
-                    <Popconfirm
-                      title={`Delete disk${disk.index}?`}
-                      description="Deletes the underlying disk image file — this can't be undone."
-                      onConfirm={() =>
-                        vm && detachDisk.mutate({ name: vm.name, index: disk.index, deleteFile: true })
+              {(() => {
+                const canDetach = disk.index === lastDiskIndex;
+                const blockedTitle = canDetach
+                  ? undefined
+                  : `detach disk${lastDiskIndex}+ first — only the highest-numbered disk can be detached`;
+                return (
+                  <>
+                    <Button
+                      size="small"
+                      disabled={!canDetach}
+                      title={blockedTitle}
+                      loading={
+                        detachDisk.isPending &&
+                        detachDisk.variables?.index === disk.index &&
+                        !detachDisk.variables?.deleteFile
                       }
+                      onClick={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
                     >
-                      <Button
-                        size="small"
-                        danger
-                        loading={
-                          detachDisk.isPending &&
-                          detachDisk.variables?.index === disk.index &&
-                          detachDisk.variables?.deleteFile
+                      Detach
+                    </Button>
+                    {disk.dev !== "custom" && (
+                      <Popconfirm
+                        title={`Delete disk${disk.index}?`}
+                        description="Deletes the underlying disk image file — this can't be undone."
+                        disabled={!canDetach}
+                        onConfirm={() =>
+                          vm && detachDisk.mutate({ name: vm.name, index: disk.index, deleteFile: true })
                         }
                       >
-                        Delete
-                      </Button>
-                    </Popconfirm>
-                  )}
-                </>
-              )}
+                        <Button
+                          size="small"
+                          danger
+                          disabled={!canDetach}
+                          title={blockedTitle}
+                          loading={
+                            detachDisk.isPending &&
+                            detachDisk.variables?.index === disk.index &&
+                            detachDisk.variables?.deleteFile
+                          }
+                        >
+                          Delete
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </>
+                );
+              })()}
             </Space>
           )}
         />
