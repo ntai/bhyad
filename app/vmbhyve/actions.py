@@ -415,13 +415,25 @@ def detach_disk(datastore_path: Path, name: str, *, index: int, delete_file: boo
             disk_path.unlink(missing_ok=True)
 
 
-def destroy_guest(datastore_path: Path, name: str) -> None:
-    """Permanently deletes a guest: its .conf, any bhyad-allocated sparse
-    disk{N}.img files, and the vm-bhyve runtime bookkeeping a stop leaves
-    behind. disk{N}_dev="custom" entries (an attached ISO, a raw
-    passthrough device, or a disk explicitly created in its own
-    directory) are never touched — those always live outside guest_dir,
-    same rule detach_disk already follows.
+def destroy_guest(
+    datastore_path: Path, name: str, *, delete_disk_indexes: frozenset[int] = frozenset()
+) -> None:
+    """Permanently deletes a guest: its .conf and the vm-bhyve runtime
+    bookkeeping a stop leaves behind.
+
+    Each disk is either deleted too (if its index is in
+    delete_disk_indexes) or preserved — moved out of guest_dir first if
+    it happens to live there (to <datastore_path>/<name>-disk<N>.img, the
+    same naming convention a disk already gets when created in a custom
+    directory) so it survives guest_dir being removed; a disk already
+    living elsewhere (a custom directory, or one explicitly attached)
+    just stays exactly where it is either way. An attached ISO
+    (disk_type="ahci-cd") is never touched regardless, even if listed —
+    a shared repo file, never bhyad's to delete or move — and neither is
+    anything that isn't actually a regular file (a raw passthrough
+    device), same is_file() gate detach_disk's delete_file uses; being
+    "moved" is moot for one of those anyway, since it was never inside
+    guest_dir to begin with.
 
     Refuses if the guest is actually running rather than force-stopping
     it first — that's a separate, more destructive action the caller
@@ -439,6 +451,21 @@ def destroy_guest(datastore_path: Path, name: str) -> None:
         _ensure_stopped(name, guest_dir)
     except VmActionError as exc:
         raise VmActionError("destroy", name, "guest is running — stop it first") from exc
+
+    config = parse_conf(conf_file)
+    index = 0
+    while f"disk{index}_name" in config:
+        disk_type = config.get(f"disk{index}_type", "virtio-blk")
+        disk_dev = config.get(f"disk{index}_dev", "file")
+        disk_name = config.get(f"disk{index}_name", "")
+        if disk_type != "ahci-cd" and disk_name:
+            disk_path = Path(bhyve._disk_path(guest_dir, disk_name, disk_dev))
+            if disk_path.is_file():
+                if index in delete_disk_indexes:
+                    disk_path.unlink(missing_ok=True)
+                elif disk_path.is_relative_to(guest_dir):
+                    shutil.move(str(disk_path), str(datastore_path / f"{name}-disk{index}.img"))
+        index += 1
 
     shutil.rmtree(guest_dir)
 

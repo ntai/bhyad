@@ -1274,7 +1274,9 @@ export interface operations {
     };
     destroy_vm_api_vms__name__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                delete_disk_indexes?: number[];
+            };
             header?: never;
             path: {
                 name: string;

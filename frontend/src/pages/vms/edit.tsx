@@ -20,6 +20,7 @@ import {
 } from "antd";
 import {
   CopyOutlined,
+  DeleteOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   PoweroffOutlined,
@@ -34,7 +35,6 @@ import { useHostInfo } from "../../providers/host";
 import { useIsoFiles } from "../../providers/isos";
 import { useSwitches } from "../../providers/switches";
 import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
-import { describeDeleteImpact } from "../../utils/deleteVm";
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
@@ -62,6 +62,7 @@ export function VmEditPage() {
     detachDisk,
     addNetwork,
     removeNetwork,
+    deleteVm,
   } = useVmAction();
   const operator = canOperate();
   const go = useGo();
@@ -96,8 +97,18 @@ export function VmEditPage() {
   const [networkForm] = Form.useForm<{ switch?: string }>();
   const [copyModalDiskIndex, setCopyModalDiskIndex] = useState<number>();
   const [copyForm] = Form.useForm<{ destination_directory: string; filename?: string }>();
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteDiskIndexes, setDeleteDiskIndexes] = useState<Set<number>>(new Set());
 
   const disks = vm?.disks ?? [];
+  const openDeleteModal = () => {
+    // Deleting the VM deletes its disks too by default — matches what
+    // destroying it used to do unconditionally for one living in its own
+    // directory — but an attached ISO is never offered, same as it's
+    // never offered on a single disk's own Delete button.
+    setDeleteDiskIndexes(new Set(disks.filter((d) => d.type !== "ahci-cd").map((d) => d.index)));
+    setDeleteModalOpen(true);
+  };
   const lastDiskIndex = disks.length - 1;
   const vmConfigDir = vm ? `${vm.datastore}/${vm.name}` : undefined;
   const availablePhysicalDisks = (host?.disks ?? []).filter((d) => d.used_by.length === 0);
@@ -118,15 +129,15 @@ export function VmEditPage() {
     <Edit
       title="Edit VM"
       saveButtonProps={saveButtonProps}
-      canDelete={operator && !running}
-      deleteButtonProps={{
-        confirmTitle: describeDeleteImpact(disks),
-        onSuccess: () => go({ to: "/vms" }),
-      }}
       headerButtons={({ listButtonProps, refreshButtonProps }) => (
         <>
           {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
           <RefreshButton {...refreshButtonProps} />
+          {operator && !running && vm && (
+            <Button danger icon={<DeleteOutlined />} onClick={openDeleteModal}>
+              Delete
+            </Button>
+          )}
         </>
       )}
     >
@@ -625,6 +636,49 @@ export function VmEditPage() {
           Runs as a background job — large disks can take a while; progress shows up in the Disk
           copies table below the VM's disks.
         </Typography.Text>
+      </Modal>
+
+      <Modal
+        title={`Delete ${vm?.name}?`}
+        open={deleteModalOpen}
+        onCancel={() => setDeleteModalOpen(false)}
+        okText="Delete VM"
+        okButtonProps={{ danger: true, loading: deleteVm.isPending }}
+        onOk={() => {
+          if (!vm) return;
+          deleteVm.mutate(
+            { name: vm.name, deleteDiskIndexes: Array.from(deleteDiskIndexes) },
+            { onSuccess: () => go({ to: "/vms" }) },
+          );
+        }}
+      >
+        <Typography.Paragraph>This can't be undone.</Typography.Paragraph>
+        {disks.length > 0 && (
+          <Space direction="vertical" style={{ width: "100%" }}>
+            {disks.map((disk) =>
+              disk.type === "ahci-cd" ? (
+                <Typography.Text key={disk.index} type="secondary">
+                  disk{disk.index} ({disk.name}) — never deleted, just detached (attached ISO)
+                </Typography.Text>
+              ) : (
+                <Checkbox
+                  key={disk.index}
+                  checked={deleteDiskIndexes.has(disk.index)}
+                  onChange={(e) =>
+                    setDeleteDiskIndexes((prev) => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(disk.index);
+                      else next.delete(disk.index);
+                      return next;
+                    })
+                  }
+                >
+                  Delete disk{disk.index} ({disk.name})
+                </Checkbox>
+              ),
+            )}
+          </Space>
+        )}
       </Modal>
     </Edit>
   );

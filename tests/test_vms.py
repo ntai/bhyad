@@ -832,6 +832,34 @@ def test_delete_vm(datastore):
     assert not (datastore / "web1").exists()
 
 
+def test_delete_vm_with_disk_indexes_to_delete(datastore):
+    guest_dir = datastore / "web1"
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    actions.write_conf_value(guest_dir / "web1.conf", "disk0_type", "virtio-blk")
+    actions.write_conf_value(guest_dir / "web1.conf", "disk0_name", "disk0.img")
+
+    token = make_token(["vm-operator"])
+    resp = client.delete(
+        "/api/vms/web1", params={"delete_disk_indexes": [0]}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 204
+    assert not guest_dir.exists()
+    assert not (datastore / "web1-disk0.img").exists()
+
+
+def test_delete_vm_preserves_disk_not_in_delete_indexes(datastore):
+    guest_dir = datastore / "web1"
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    actions.write_conf_value(guest_dir / "web1.conf", "disk0_type", "virtio-blk")
+    actions.write_conf_value(guest_dir / "web1.conf", "disk0_name", "disk0.img")
+
+    token = make_token(["vm-operator"])
+    resp = client.delete("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 204
+    assert not guest_dir.exists()
+    assert (datastore / "web1-disk0.img").is_file()
+
+
 def test_delete_vm_not_found(datastore):
     token = make_token(["vm-operator"])
     resp = client.delete("/api/vms/missing", headers={"Authorization": f"Bearer {token}"})
@@ -839,7 +867,7 @@ def test_delete_vm_not_found(datastore):
 
 
 def test_delete_vm_rejects_running(datastore, monkeypatch):
-    def boom(datastore_path, name):
+    def boom(datastore_path, name, **kwargs):
         raise actions.VmActionError("destroy", name, "guest is running — stop it first")
 
     monkeypatch.setattr(actions, "destroy_guest", boom)

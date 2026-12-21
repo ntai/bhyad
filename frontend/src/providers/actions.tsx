@@ -205,6 +205,19 @@ export function useVmAction() {
     onError,
   });
 
+  // Bypasses Refine's generic useDelete — it has no way to pass the
+  // per-disk delete-or-keep choice through as a query param.
+  const deleteVm = useMutation({
+    mutationFn: async ({ name, deleteDiskIndexes }: { name: string; deleteDiskIndexes: number[] }) =>
+      unwrap(
+        await apiClient.DELETE("/api/vms/{name}", {
+          params: { path: { name }, query: { delete_disk_indexes: deleteDiskIndexes } },
+        }),
+      ),
+    onSuccess: (_data, { name }) => invalidate({ resource: "vms", invalidates: ["list"], id: name }),
+    onError,
+  });
+
   return {
     start,
     stop,
@@ -217,5 +230,6 @@ export function useVmAction() {
     detachDisk,
     addNetwork,
     removeNetwork,
+    deleteVm,
   };
 }

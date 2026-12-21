@@ -328,6 +328,73 @@ def test_destroy_guest_leaves_external_passthrough_disk_alone(guest, monkeypatch
     assert external_disk.exists()
 
 
+def test_destroy_guest_preserves_unrequested_disk_by_moving_it_out(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    (guest_dir / "disk0.img").write_bytes(b"x" * 10)
+    conf_file = guest_dir / "web1.conf"
+    actions.write_conf_value(conf_file, "disk0_type", "virtio-blk")
+    actions.write_conf_value(conf_file, "disk0_name", "disk0.img")
+
+    actions.destroy_guest(datastore_path, "web1")
+
+    assert not guest_dir.exists()
+    preserved = datastore_path / "web1-disk0.img"
+    assert preserved.is_file()
+    assert preserved.read_bytes() == b"x" * 10
+
+
+def test_destroy_guest_deletes_only_requested_disk(guest, monkeypatch):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    (guest_dir / "disk0.img").write_bytes(b"x")
+    (guest_dir / "disk1.img").write_bytes(b"x")
+    conf_file = guest_dir / "web1.conf"
+    actions.write_conf_value(conf_file, "disk0_type", "virtio-blk")
+    actions.write_conf_value(conf_file, "disk0_name", "disk0.img")
+    actions.write_conf_value(conf_file, "disk1_type", "virtio-blk")
+    actions.write_conf_value(conf_file, "disk1_name", "disk1.img")
+
+    actions.destroy_guest(datastore_path, "web1", delete_disk_indexes=frozenset({1}))
+
+    assert not guest_dir.exists()
+    assert (datastore_path / "web1-disk0.img").is_file()  # preserved, not requested
+    assert not (datastore_path / "web1-disk1.img").exists()  # requested — deleted, not moved
+
+
+def test_destroy_guest_deletes_external_disk_when_requested(guest, monkeypatch, tmp_path_factory):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    external_dir = tmp_path_factory.mktemp("external")
+    external_disk = external_dir / "reused.img"
+    external_disk.write_bytes(b"x")
+    conf_file = guest_dir / "web1.conf"
+    actions.write_conf_value(conf_file, "disk0_type", "virtio-blk")
+    actions.write_conf_value(conf_file, "disk0_dev", "custom")
+    actions.write_conf_value(conf_file, "disk0_name", str(external_disk))
+
+    actions.destroy_guest(datastore_path, "web1", delete_disk_indexes=frozenset({0}))
+
+    assert not guest_dir.exists()
+    assert not external_disk.exists()
+
+
+def test_destroy_guest_never_deletes_attached_iso_even_if_requested(guest, monkeypatch, tmp_path):
+    datastore_path, guest_dir = guest
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    iso = tmp_path / "ubuntu.iso"
+    iso.write_bytes(b"x")
+    conf_file = guest_dir / "web1.conf"
+    actions.write_conf_value(conf_file, "disk0_type", "ahci-cd")
+    actions.write_conf_value(conf_file, "disk0_dev", "custom")
+    actions.write_conf_value(conf_file, "disk0_name", str(iso))
+
+    actions.destroy_guest(datastore_path, "web1", delete_disk_indexes=frozenset({0}))
+
+    assert not guest_dir.exists()
+    assert iso.exists()
+
+
 def test_force_poweroff_runs_bhyvectl(guest, monkeypatch):
     datastore_path, _ = guest
     monkeypatch.setattr(actions, "_vmm_exists", lambda name: True)

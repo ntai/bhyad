@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..auth import User, require_operator, require_viewer
@@ -317,12 +317,15 @@ def remove_network(
 
 @router.delete("/{name}", status_code=204)
 def destroy_vm(
-    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+    name: str,
+    delete_disk_indexes: list[int] = Query(default=[]),
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
 ) -> None:
     settings = get_settings()
     datastore_path = _resolve_datastore(settings, name)
     try:
-        actions.destroy_guest(datastore_path, name)
+        actions.destroy_guest(datastore_path, name, delete_disk_indexes=frozenset(delete_disk_indexes))
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     settings_storage.set_autostart(session, name, False)
