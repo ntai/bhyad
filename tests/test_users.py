@@ -118,3 +118,51 @@ def test_api_maps_keycloak_admin_error_to_409(monkeypatch):
         headers=_headers(["vm-operator"]),
     )
     assert resp.status_code == 409
+
+
+class _FakeResponse:
+    def __init__(self, status_code, json_body):
+        self.status_code = status_code
+        self._json_body = json_body
+
+    def json(self):
+        return self._json_body
+
+
+class _FakeAdminClient:
+    def __init__(self, post_response):
+        self._post_response = post_response
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None):
+        return self._post_response
+
+
+def test_create_user_distinguishes_email_conflict_from_username_conflict(monkeypatch):
+    # Keycloak's /users POST returns the same 409 status for either a
+    # duplicate username or a duplicate email (checked independently) —
+    # only its own errorMessage body says which. Confirmed against a real
+    # instance: creating a brand-new username with an already-used email
+    # comes back as "User exists with same email", not "same username".
+    fake_client = _FakeAdminClient(_FakeResponse(409, {"errorMessage": "User exists with same email"}))
+    monkeypatch.setattr(keycloak_admin, "_admin_client", lambda settings: fake_client)
+
+    with pytest.raises(keycloak_admin.KeycloakAdminError, match="email 'taken@example.com'"):
+        keycloak_admin.create_user(
+            _configured_settings(), username="admin", email="taken@example.com", role="viewer"
+        )
+
+
+def test_create_user_reports_username_conflict(monkeypatch):
+    fake_client = _FakeAdminClient(_FakeResponse(409, {"errorMessage": "User exists with same username"}))
+    monkeypatch.setattr(keycloak_admin, "_admin_client", lambda settings: fake_client)
+
+    with pytest.raises(keycloak_admin.KeycloakAdminError, match="user 'bob' already exists"):
+        keycloak_admin.create_user(
+            _configured_settings(), username="bob", email="new@example.com", role="viewer"
+        )

@@ -139,6 +139,16 @@ def create_user(settings: Settings, *, username: str, email: str, role: str) -> 
             },
         )
         if create_resp.status_code == 409:
+            # Keycloak returns this 409 for either a username or an email
+            # collision (checked independently) — its own errorMessage
+            # says which, and they're easy to conflate: a duplicate email
+            # on a brand-new username (e.g. reusing an existing user's
+            # address) reads nothing like "username taken" to someone
+            # debugging it, so pass Keycloak's own reason through instead
+            # of always blaming the username.
+            detail = create_resp.json().get("errorMessage", "")
+            if "email" in detail.lower():
+                raise KeycloakAdminError(f"email {email!r} is already in use by another user")
             raise KeycloakAdminError(f"user {username!r} already exists")
         create_resp.raise_for_status()
         user_id = create_resp.headers["Location"].rsplit("/", 1)[-1]
