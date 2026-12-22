@@ -9,6 +9,19 @@ export const KEYCLOAK_CLIENT_ID =
 export const ROLE_VIEWER = "vm-viewer";
 export const ROLE_OPERATOR = "vm-operator";
 
+// Mirrors app.vmbhyve.actions.GRAPHICS_RESOLUTIONS — bhyve's fbuf VNC
+// device accepts other sizes too, but this is the set vm-bhyve itself
+// documents/offers, so the UI never lets someone pick something the
+// backend will then reject.
+export const GRAPHICS_RESOLUTIONS = [
+  "1920x1200",
+  "1920x1080",
+  "1600x1200",
+  "1280x1024",
+  "1024x768",
+  "800x600",
+];
+
 // Self-service account changes (your own password/email) still link out
 // to Keycloak's own account console. Admin user management, by contrast,
 // is bhyad's own "Users" page (src/pages/users) — see providers/users.ts.

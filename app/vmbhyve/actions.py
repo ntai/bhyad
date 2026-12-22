@@ -23,6 +23,13 @@ _RUN_LOCK = "run.lock"
 _CONSOLE = "console"
 _SIZE_RE = re.compile(r"^[1-9]\d*[KMGTkmgt]$")
 _NETWORK_MAC_KEY_RE = re.compile(r"^network(\d+)_mac$")
+_DEFAULT_GRAPHICS_RES = "1920x1200"
+# bhyve's fbuf VNC device accepts other sizes too, but this is the set
+# vm-bhyve itself documents/offers — capping choices to these avoids
+# anyone picking a resolution bhyve's framebuffer rejects.
+GRAPHICS_RESOLUTIONS = frozenset(
+    {"1920x1200", "1920x1080", "1600x1200", "1280x1024", "1024x768", "800x600"}
+)
 
 
 class VmActionError(RuntimeError):
@@ -87,6 +94,7 @@ def create_guest(
     disks: list[dict[str, str | None]],
     switch: str | None,
     graphics: bool,
+    graphics_res: str | None = None,
     iso_path: str | None = None,
 ) -> None:
     """Create a new UEFI guest: a datastore directory, one or more sparse
@@ -98,6 +106,8 @@ def create_guest(
     code that still touches one, on explicit export)."""
     if not is_valid_name(name):
         raise VmActionError("create", name, "invalid guest name")
+    if graphics_res is not None and graphics_res not in GRAPHICS_RESOLUTIONS:
+        raise VmActionError("create", name, f"unsupported graphics resolution: {graphics_res!r}")
     for disk in disks:
         existing_path = disk.get("existing_path")
         if existing_path:
@@ -168,7 +178,7 @@ def create_guest(
             loader="uefi",
             uefi_vars=True,
             graphics_enabled=graphics,
-            graphics_res="1920x1200" if graphics else None,
+            graphics_res=(graphics_res or _DEFAULT_GRAPHICS_RES) if graphics else None,
             xhci_mouse=graphics,
         )
         storage_guests.insert_guest(session, guest, disk_rows, network_rows)
@@ -180,11 +190,18 @@ def create_guest(
 _CPU_RE = re.compile(r"^[1-9]\d*$")
 
 
-def update_guest(session: Session, name: str, *, cpu: str | None, memory: str | None) -> None:
-    """Rewrite cpu/memory on a guest's row. Takes effect on the next
-    start — we only touch the database, not any already-running bhyve
-    instance (changing a live VM's RAM/vCPU count isn't something bhyve
-    supports short of a full restart anyway)."""
+def update_guest(
+    session: Session,
+    name: str,
+    *,
+    cpu: str | None,
+    memory: str | None,
+    graphics_res: str | None = None,
+) -> None:
+    """Rewrite cpu/memory/graphics_res on a guest's row. Takes effect on
+    the next start — we only touch the database, not any already-running
+    bhyve instance (changing a live VM's RAM/vCPU count or VNC resolution
+    isn't something bhyve supports short of a full restart anyway)."""
     if not is_valid_name(name):
         raise VmActionError("update", name, "invalid guest name")
 
@@ -200,6 +217,10 @@ def update_guest(session: Session, name: str, *, cpu: str | None, memory: str | 
         if not _SIZE_RE.match(memory):
             raise VmActionError("update", name, "memory must look like 2G or 512M")
         row.memory = memory
+    if graphics_res is not None:
+        if graphics_res not in GRAPHICS_RESOLUTIONS:
+            raise VmActionError("update", name, f"unsupported graphics resolution: {graphics_res!r}")
+        row.graphics_res = graphics_res
     session.commit()
 
 

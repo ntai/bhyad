@@ -567,6 +567,39 @@ def test_create_guest_writes_conf_and_allocates_disk(tmp_path, db_session, monke
     assert (guest_dir / "disk0.img").exists()
 
 
+def test_create_guest_uses_custom_graphics_resolution(tmp_path, db_session):
+    actions.create_guest(
+        db_session,
+        tmp_path,
+        "newvm",
+        cpu="2",
+        memory="1G",
+        disks=[{"size": "10G", "directory": None}],
+        switch=None,
+        graphics=True,
+        graphics_res="1280x1024",
+    )
+
+    row = db_session.get(GuestRecord, "newvm")
+    assert row.graphics_res == "1280x1024"
+
+
+def test_create_guest_rejects_unsupported_graphics_resolution(tmp_path, db_session):
+    with pytest.raises(actions.VmActionError, match="resolution"):
+        actions.create_guest(
+            db_session,
+            tmp_path,
+            "newvm",
+            cpu="2",
+            memory="1G",
+            disks=[{"size": "10G", "directory": None}],
+            switch=None,
+            graphics=True,
+            graphics_res="4096x2160",
+        )
+    assert db_session.get(GuestRecord, "newvm") is None
+
+
 def test_create_guest_multiple_disks_and_custom_directory(tmp_path, db_session, monkeypatch, tmp_path_factory):
     other_dir = tmp_path_factory.mktemp("otherpool")
 
@@ -819,6 +852,18 @@ def test_update_guest_rejects_bad_memory(guest, db_session):
 def test_update_guest_missing_guest_raises(db_session):
     with pytest.raises(actions.VmActionError, match="not found"):
         actions.update_guest(db_session, "ghost", cpu="2", memory=None)
+
+
+def test_update_guest_changes_graphics_resolution(guest, db_session):
+    actions.update_guest(db_session, "web1", cpu=None, memory=None, graphics_res="800x600")
+
+    row = db_session.get(GuestRecord, "web1")
+    assert row.graphics_res == "800x600"
+
+
+def test_update_guest_rejects_unsupported_graphics_resolution(guest, db_session):
+    with pytest.raises(actions.VmActionError, match="resolution"):
+        actions.update_guest(db_session, "web1", cpu=None, memory=None, graphics_res="4096x2160")
 
 
 def test_add_disk_allocates_next_index(guest, db_session):

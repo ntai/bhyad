@@ -12,6 +12,7 @@ import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../.
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
+import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type VmCreate = components["schemas"]["VmCreate"];
 type VmSummary = components["schemas"]["VmSummary"];
@@ -38,6 +39,7 @@ export function VmCreatePage() {
   const vmDirPaths = vmDirs.map((spec, i) => host?.datastores[i]?.path ?? spec);
   const nameValue = Form.useWatch("name", formProps.form);
   const datastoreValue = Form.useWatch("datastore", formProps.form);
+  const graphicsValue = Form.useWatch("graphics", formProps.form);
   // The Select's value is already a resolved path (see its options below).
   const vmDir = datastoreValue ?? vmDirPaths[0];
   const vmConfigDir = vmDir ? `${vmDir}/${nameValue || "<name>"}` : undefined;
@@ -240,6 +242,11 @@ export function VmCreatePage() {
         <Form.Item label="Enable graphics/VNC" name="graphics" valuePropName="checked" initialValue={true}>
           <Checkbox />
         </Form.Item>
+        {graphicsValue !== false && (
+          <Form.Item label="Resolution" name="graphics_res" initialValue={GRAPHICS_RESOLUTIONS[0]}>
+            <Select options={GRAPHICS_RESOLUTIONS.map((res) => ({ value: res, label: res }))} />
+          </Form.Item>
+        )}
       </Form>
     </Create>
   );

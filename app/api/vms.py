@@ -107,6 +107,7 @@ def create_vm(
             ],
             switch=payload.switch,
             graphics=payload.graphics,
+            graphics_res=payload.graphics_res,
             iso_path=payload.iso_path,
         )
     except actions.VmActionError as exc:
@@ -135,7 +136,9 @@ def update_vm(
 ) -> VmDetail:
     _require_guest(session, name)
     try:
-        actions.update_guest(session, name, cpu=payload.cpu, memory=payload.memory)
+        actions.update_guest(
+            session, name, cpu=payload.cpu, memory=payload.memory, graphics_res=payload.graphics_res
+        )
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if payload.autostart is not None:

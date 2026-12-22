@@ -1094,6 +1094,8 @@ export interface components {
              * @default true
              */
             graphics: boolean;
+            /** Graphics Res */
+            graphics_res?: string | null;
             /** Iso Path */
             iso_path?: string | null;
             /** Datastore */
@@ -1127,6 +1129,10 @@ export interface components {
             config: {
                 [key: string]: string;
             };
+            /** Graphics */
+            graphics: boolean;
+            /** Graphics Res */
+            graphics_res: string | null;
         };
         /** VmDirRequest */
         VmDirRequest: {
@@ -1162,6 +1168,8 @@ export interface components {
             memory?: string | null;
             /** Autostart */
             autostart?: boolean | null;
+            /** Graphics Res */
+            graphics_res?: string | null;
         };
         /** VncOut */
         VncOut: {

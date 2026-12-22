@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
+from .bhyve import _yesno
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -72,6 +73,18 @@ class Guest:
     @property
     def uuid(self) -> str | None:
         return self.config.get("uuid")
+
+    @property
+    def graphics(self) -> bool:
+        return _yesno(self.config.get("graphics"))
+
+    @property
+    def graphics_res(self) -> str | None:
+        # The *configured* resolution, independent of whether the guest is
+        # currently running — unlike `.vnc` (VncInfo), which is only
+        # populated for an already-running guest and so is useless for
+        # showing/editing this value while the VM is stopped.
+        return self.config.get("graphics_res")
 
     @property
     def disks(self) -> list[DiskInfo]:

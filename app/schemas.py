@@ -61,6 +61,8 @@ class VmDetail(VmSummary):
     uuid: str | None
     networks: list[NetworkInterfaceOut]
     config: dict[str, str]
+    graphics: bool
+    graphics_res: str | None
 
     @classmethod
     def from_guest(cls, guest: Guest, *, autostart: bool = False) -> VmDetail:
@@ -78,6 +80,8 @@ class VmDetail(VmSummary):
             datastore=str(guest.path.parent),
             networks=[NetworkInterfaceOut(**n.__dict__) for n in guest.networks],
             config=guest.config,
+            graphics=guest.graphics,
+            graphics_res=guest.graphics_res,
         )
 
 
@@ -104,6 +108,7 @@ class VmCreate(BaseModel):
     disks: list[DiskSpec] = Field(default_factory=lambda: [DiskSpec()])
     switch: str | None = None
     graphics: bool = True
+    graphics_res: str | None = None
     iso_path: str | None = None
     # None = the first configured datastore (GET /api/settings' vm_dirs[0]).
     datastore: str | None = None
@@ -127,6 +132,7 @@ class VmUpdate(BaseModel):
     cpu: str | None = None
     memory: str | None = None
     autostart: bool | None = None
+    graphics_res: str | None = None
 
 
 class DiskCreate(BaseModel):

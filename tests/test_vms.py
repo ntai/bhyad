@@ -361,6 +361,33 @@ def test_update_vm(datastore):
     assert resp.json()["memory"] == "4G"
 
 
+def test_update_vm_sets_graphics_resolution(tmp_path, monkeypatch, db_session):
+    # graphics_res only surfaces in the read model (and so the API
+    # response) once graphics_enabled is set — see guest.to_config_dict —
+    # so this needs its own guest rather than the shared `datastore`
+    # fixture's graphics-disabled "web1".
+    guest_dir = tmp_path / "gfxvm"
+    guest_dir.mkdir()
+    insert_guest(db_session, "gfxvm", datastore_path=tmp_path, graphics_enabled=True)
+    fake_settings = dataclasses.replace(auth._settings, datastore_paths=[tmp_path])
+    monkeypatch.setattr(vms_module, "get_settings", lambda: fake_settings)
+
+    token = make_token(["vm-operator"])
+    resp = client.patch(
+        "/api/vms/gfxvm", json={"graphics_res": "1280x1024"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["graphics_res"] == "1280x1024"
+
+
+def test_update_vm_rejects_unsupported_graphics_resolution(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.patch(
+        "/api/vms/web1", json={"graphics_res": "4096x2160"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
+
+
 def test_update_vm_sets_autostart(datastore):
     token = make_token(["vm-operator"])
     resp = client.patch(

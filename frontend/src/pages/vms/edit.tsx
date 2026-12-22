@@ -38,6 +38,7 @@ import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../.
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
+import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
@@ -223,6 +224,11 @@ export function VmEditPage() {
         <Form.Item name="autostart" valuePropName="checked">
           <Checkbox>Start at boot</Checkbox>
         </Form.Item>
+        {vm?.graphics && (
+          <Form.Item label="Resolution" name="graphics_res">
+            <Select options={GRAPHICS_RESOLUTIONS.map((res) => ({ value: res, label: res }))} />
+          </Form.Item>
+        )}
       </Form>
 
       <Space align="center" style={{ marginTop: 24, marginBottom: 8 }}>
