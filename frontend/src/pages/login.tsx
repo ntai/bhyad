@@ -12,7 +12,7 @@ export function Login() {
           Sign in with your bhyad account.
         </Typography.Paragraph>
         <Button type="primary" block loading={isPending} onClick={() => login({})}>
-          Sign in with Keycloak
+          Sign in
         </Button>
       </Card>
     </Flex>

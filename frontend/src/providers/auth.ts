@@ -13,9 +13,24 @@ export const authProvider: AuthProvider = {
   },
   onError: async (error) => {
     const statusCode = (error as { statusCode?: number })?.statusCode;
-    if (statusCode === 401 || statusCode === 403) {
+    // 401 means the token itself is gone/invalid (see client.ts's
+    // authMiddleware — it only happens after a refresh attempt already
+    // failed and cleared the token); 403 means a valid, still-logged-in
+    // user just lacks the role for this action, which isn't a session
+    // problem and shouldn't force any kind of logout/redirect.
+    if (statusCode === 401) {
       keycloak.clearToken();
-      return { logout: true, redirectTo: "/login", error };
+      // `logout: true` would make Refine call authProvider.logout(), which
+      // redirects through Keycloak's own /logout endpoint — pointless here
+      // (the token's already gone) and actively broken: Keycloak only skips
+      // its "do you want to log out?" confirmation when given an
+      // id_token_hint, which clearToken() above just erased, so it shows
+      // the confirmation instead. A hard reload straight to /login sidesteps
+      // Keycloak's logout endpoint entirely and also resets keycloak.ts's
+      // module-level init promise and Refine's cached identity/check
+      // queries in one shot, rather than needing each unwound by hand.
+      window.location.assign("/login");
+      return { logout: false, error };
     }
     return { error };
   },
