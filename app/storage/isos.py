@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,10 +7,11 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..models import IsoDirectory, IsoDownloadJob
+from ..models import IsoDirectory
+from . import jobs as jobs_storage
 
 _CHUNK_SIZE = 1024 * 1024
-_PROGRESS_EVERY_BYTES = 16 * _CHUNK_SIZE
+_KIND = "iso_download"
 
 
 class IsoError(RuntimeError):
@@ -66,7 +66,37 @@ def list_isos(directories: list[str]) -> list[IsoFile]:
     return isos
 
 
-def create_download_job(session: Session, *, url: str, directory: str, filename: str) -> IsoDownloadJob:
+@dataclass(frozen=True)
+class DownloadJobView:
+    """Same attribute names the old dedicated IsoDownloadJob ORM model
+    exposed — keeps schemas.IsoDownloadJobOut.from_job, the API routes,
+    and existing tests unchanged while the actual storage is now the
+    shared `jobs` table (see app/storage/jobs.py)."""
+
+    id: str
+    url: str
+    directory: str
+    filename: str
+    status: str
+    bytes_downloaded: int
+    total_bytes: int | None
+    error: str | None
+
+
+def _to_view(job) -> DownloadJobView:
+    return DownloadJobView(
+        id=job.id,
+        url=job.payload["url"],
+        directory=job.payload["directory"],
+        filename=job.payload["filename"],
+        status=job.status,
+        bytes_downloaded=job.progress_bytes,
+        total_bytes=job.total_bytes,
+        error=job.error,
+    )
+
+
+def create_download_job(session: Session, *, url: str, directory: str, filename: str) -> DownloadJobView:
     if directory not in list_iso_directories(session):
         raise IsoError(f"{directory!r} is not a configured ISO directory")
     if not filename or "/" in filename or filename in (".", ".."):
@@ -76,63 +106,64 @@ def create_download_job(session: Session, *, url: str, directory: str, filename:
     if target.exists():
         raise IsoError(f"{filename!r} already exists in {directory!r}")
 
-    job = IsoDownloadJob(id=str(uuid.uuid4()), url=url, directory=directory, filename=filename)
-    session.add(job)
-    session.commit()
-    session.refresh(job)
-    return job
+    job = jobs_storage.create_job(
+        session, _KIND, {"url": url, "directory": directory, "filename": filename}
+    )
+    return _to_view(job)
 
 
-def get_job(session: Session, job_id: str) -> IsoDownloadJob | None:
-    return session.get(IsoDownloadJob, job_id)
+def get_job(session: Session, job_id: str) -> DownloadJobView | None:
+    job = jobs_storage.get_job(session, job_id)
+    return _to_view(job) if job is not None and job.kind == _KIND else None
 
 
-def list_jobs(session: Session) -> list[IsoDownloadJob]:
-    return list(session.scalars(select(IsoDownloadJob).order_by(IsoDownloadJob.created_at.desc())))
+def list_jobs(session: Session) -> list[DownloadJobView]:
+    return [_to_view(job) for job in jobs_storage.list_jobs(session, _KIND)]
 
 
 def run_download_job(session_factory: sessionmaker[Session], job_id: str) -> None:
-    """Runs in a background thread (via FastAPI's BackgroundTasks) with its
-    own session — a Session isn't safe to share across threads. Streams the
-    URL to a .part file in the target directory so a crash mid-download
-    doesn't leave something that looks like a finished ISO, updating
-    progress in the DB periodically so the UI can poll it."""
+    """Streams the URL to a .part file in the target directory so a crash
+    mid-download doesn't leave something that looks like a finished ISO —
+    see jobs_storage.run_stream_to_file_job for the shared chunked-copy-
+    with-progress implementation; this just supplies the URL as a byte
+    stream and the ISO's target path."""
     session = session_factory()
     try:
-        job = session.get(IsoDownloadJob, job_id)
+        job = jobs_storage.get_job(session, job_id)
         if job is None:
             return
-        job.status = "downloading"
-        session.commit()
-
-        target = Path(job.directory) / job.filename
-        part = target.with_name(target.name + ".part")
-        try:
-            with httpx.stream("GET", job.url, follow_redirects=True, timeout=30) as response:
-                response.raise_for_status()
-                content_length = response.headers.get("content-length")
-                job.total_bytes = int(content_length) if content_length else None
-                session.commit()
-
-                downloaded = 0
-                next_update = _PROGRESS_EVERY_BYTES
-                with part.open("wb") as out:
-                    for chunk in response.iter_bytes(_CHUNK_SIZE):
-                        out.write(chunk)
-                        downloaded += len(chunk)
-                        if downloaded >= next_update:
-                            job.bytes_downloaded = downloaded
-                            session.commit()
-                            next_update = downloaded + _PROGRESS_EVERY_BYTES
-
-            part.rename(target)
-            job.bytes_downloaded = downloaded
-            job.status = "done"
-            session.commit()
-        except Exception as exc:
-            part.unlink(missing_ok=True)
-            job.status = "error"
-            job.error = str(exc)
-            session.commit()
+        url = job.payload["url"]
+        target = Path(job.payload["directory"]) / job.payload["filename"]
     finally:
         session.close()
+
+    def open_stream() -> tuple:
+        # httpx.stream()'s context manager doesn't fit open_stream()'s
+        # "return now, consume later" shape — enter it manually and close
+        # it (via its own __exit__, not the response's) once chunks() is
+        # fully drained.
+        stream_cm = httpx.stream("GET", url, follow_redirects=True, timeout=30)
+        response = stream_cm.__enter__()
+        try:
+            response.raise_for_status()
+        except Exception:
+            stream_cm.__exit__(None, None, None)
+            raise
+        content_length = response.headers.get("content-length")
+        total = int(content_length) if content_length else None
+
+        def chunks():
+            try:
+                yield from response.iter_bytes(_CHUNK_SIZE)
+            finally:
+                stream_cm.__exit__(None, None, None)
+
+        return chunks(), total
+
+    jobs_storage.run_stream_to_file_job(
+        session_factory,
+        job_id,
+        open_stream=open_stream,
+        dest_path=target,
+        running_status="downloading",
+    )

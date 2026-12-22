@@ -37,17 +37,27 @@ class IsoDirectory(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
 
 
-class IsoDownloadJob(Base):
-    __tablename__ = "iso_download_jobs"
+class Job(Base):
+    """Generic background-job tracker — one table for every long-running,
+    progress-reporting operation (ISO download, disk copy, and anything
+    added later, e.g. VM clone), superseding what used to be a separate
+    near-identical table per kind (the old IsoDownloadJob/DiskCopyJob).
+    `kind` discriminates ("iso_download" | "disk_copy" | ...); `payload`
+    holds whatever fields that kind needs to identify/describe itself
+    (e.g. {"url", "directory", "filename"} for a download). See
+    app/storage/jobs.py for the shared create/runner logic, and
+    app/storage/isos.py / disk_copy.py for the thin kind-specific
+    wrappers that keep each one's existing public API unchanged."""
+
+    __tablename__ = "jobs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    url: Mapped[str] = mapped_column(String, nullable=False)
-    directory: Mapped[str] = mapped_column(String, nullable=False)
-    filename: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False, index=True)
     status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
-    bytes_downloaded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    progress_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(String, nullable=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime, default=_utcnow, onupdate=_utcnow
@@ -130,23 +140,3 @@ class GuestNetwork(Base):
     )
 
 
-class DiskCopyJob(Base):
-    """Tracks a background copy of one guest's (file-backed) disk to
-    another directory — e.g. duplicating it onto a different pool/volume
-    for backup. See app/storage/disk_copy.py."""
-
-    __tablename__ = "disk_copy_jobs"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    guest_name: Mapped[str] = mapped_column(String, nullable=False)
-    disk_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_path: Mapped[str] = mapped_column(String, nullable=False)
-    destination_path: Mapped[str] = mapped_column(String, nullable=False)
-    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
-    bytes_copied: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    total_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    error: Mapped[str | None] = mapped_column(String, nullable=True)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
-    updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime, default=_utcnow, onupdate=_utcnow
-    )

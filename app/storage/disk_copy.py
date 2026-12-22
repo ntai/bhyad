@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..models import DiskCopyJob
 from ..vmbhyve.guest import GuestStatus, load_guest
+from . import jobs as jobs_storage
 
 _CHUNK_SIZE = 4 * 1024 * 1024
-_PROGRESS_EVERY_BYTES = 32 * _CHUNK_SIZE
+_KIND = "disk_copy"
 
 
 class DiskCopyError(RuntimeError):
@@ -38,6 +37,38 @@ def _disk_source_path(session: Session, guest_name: str, disk_index: int) -> Pat
     return source
 
 
+@dataclass(frozen=True)
+class CopyJobView:
+    """Same attribute names the old dedicated DiskCopyJob ORM model
+    exposed — keeps schemas.DiskCopyJobOut.from_job, the API routes, and
+    existing tests unchanged while the actual storage is now the shared
+    `jobs` table (see app/storage/jobs.py)."""
+
+    id: str
+    guest_name: str
+    disk_index: int
+    source_path: str
+    destination_path: str
+    status: str
+    bytes_copied: int
+    total_bytes: int | None
+    error: str | None
+
+
+def _to_view(job) -> CopyJobView:
+    return CopyJobView(
+        id=job.id,
+        guest_name=job.payload["guest_name"],
+        disk_index=job.payload["disk_index"],
+        source_path=job.payload["source_path"],
+        destination_path=job.payload["destination_path"],
+        status=job.status,
+        bytes_copied=job.progress_bytes,
+        total_bytes=job.total_bytes,
+        error=job.error,
+    )
+
+
 def create_copy_job(
     session: Session,
     guest_name: str,
@@ -45,7 +76,7 @@ def create_copy_job(
     *,
     destination_directory: str,
     filename: str | None = None,
-) -> DiskCopyJob:
+) -> CopyJobView:
     source = _disk_source_path(session, guest_name, disk_index)
 
     directory = Path(destination_directory)
@@ -58,72 +89,58 @@ def create_copy_job(
     if destination.exists():
         raise DiskCopyError(f"{destination} already exists")
 
-    job = DiskCopyJob(
-        id=str(uuid.uuid4()),
-        guest_name=guest_name,
-        disk_index=disk_index,
-        source_path=str(source),
-        destination_path=str(destination),
+    job = jobs_storage.create_job(
+        session,
+        _KIND,
+        {
+            "guest_name": guest_name,
+            "disk_index": disk_index,
+            "source_path": str(source),
+            "destination_path": str(destination),
+        },
     )
-    session.add(job)
-    session.commit()
-    session.refresh(job)
-    return job
+    return _to_view(job)
 
 
-def get_job(session: Session, job_id: str) -> DiskCopyJob | None:
-    return session.get(DiskCopyJob, job_id)
+def get_job(session: Session, job_id: str) -> CopyJobView | None:
+    job = jobs_storage.get_job(session, job_id)
+    return _to_view(job) if job is not None and job.kind == _KIND else None
 
 
-def list_jobs(session: Session) -> list[DiskCopyJob]:
-    return list(session.scalars(select(DiskCopyJob).order_by(DiskCopyJob.created_at.desc())))
+def list_jobs(session: Session) -> list[CopyJobView]:
+    return [_to_view(job) for job in jobs_storage.list_jobs(session, _KIND)]
 
 
 def run_copy_job(session_factory: sessionmaker[Session], job_id: str) -> None:
-    """Runs in a background thread (via FastAPI's BackgroundTasks) with its
-    own session — a Session isn't safe to share across threads. Copies to
-    a .part file first so a crash mid-copy doesn't leave something that
-    looks like a finished disk, updating progress in the DB periodically
-    so the UI can poll it (same pattern as isos.run_download_job).
-
-    This is a plain chunked read/write, not a sparse-aware copy — a mostly
-    -empty sparse disk image will fully materialize at the destination,
-    using its logical (not just its actual-on-disk) size."""
+    """This is a plain chunked read/write, not a sparse-aware copy — a
+    mostly-empty sparse disk image will fully materialize at the
+    destination, using its logical (not just its actual-on-disk) size.
+    See jobs_storage.run_stream_to_file_job for the shared chunked-copy-
+    with-progress implementation."""
     session = session_factory()
     try:
-        job = session.get(DiskCopyJob, job_id)
+        job = jobs_storage.get_job(session, job_id)
         if job is None:
             return
-        job.status = "copying"
-        session.commit()
-
-        source = Path(job.source_path)
-        destination = Path(job.destination_path)
-        part = destination.with_name(destination.name + ".part")
-        try:
-            total = source.stat().st_size
-            job.total_bytes = total
-            session.commit()
-
-            copied = 0
-            next_update = _PROGRESS_EVERY_BYTES
-            with source.open("rb") as src, part.open("wb") as dst:
-                while chunk := src.read(_CHUNK_SIZE):
-                    dst.write(chunk)
-                    copied += len(chunk)
-                    if copied >= next_update:
-                        job.bytes_copied = copied
-                        session.commit()
-                        next_update = copied + _PROGRESS_EVERY_BYTES
-
-            part.rename(destination)
-            job.bytes_copied = copied
-            job.status = "done"
-            session.commit()
-        except Exception as exc:
-            part.unlink(missing_ok=True)
-            job.status = "error"
-            job.error = str(exc)
-            session.commit()
+        source = Path(job.payload["source_path"])
+        destination = Path(job.payload["destination_path"])
     finally:
         session.close()
+
+    def open_stream():
+        total = source.stat().st_size
+
+        def chunks():
+            with source.open("rb") as src:
+                while chunk := src.read(_CHUNK_SIZE):
+                    yield chunk
+
+        return chunks(), total
+
+    jobs_storage.run_stream_to_file_job(
+        session_factory,
+        job_id,
+        open_stream=open_stream,
+        dest_path=destination,
+        running_status="copying",
+    )
