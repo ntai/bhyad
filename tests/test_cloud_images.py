@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 
@@ -136,10 +137,14 @@ def _preset(preset_id, label):
     )
 
 
-def test_all_presets_precedence_builtin_repo_yaml(settings, monkeypatch):
+def test_all_presets_precedence_local_dir_repo_yaml(settings, monkeypatch):
     # settings (the fixture) already carries a bhyad.yaml-style override
-    # for "ubuntu-24.04" with label "Ubuntu 24.04 LTS" — the built-in's
-    # own label differs, so seeing it confirms yaml wins over built-in.
+    # for "ubuntu-24.04" with label "Ubuntu 24.04 LTS".
+    monkeypatch.setattr(
+        cloud_images.template_repo,
+        "list_local_dir_presets",
+        lambda s: [_preset("debian-12", "local debian"), _preset("ubuntu-24.04", "local ubuntu")],
+    )
     monkeypatch.setattr(
         cloud_images.template_repo,
         "list_synced_presets",
@@ -148,13 +153,27 @@ def test_all_presets_precedence_builtin_repo_yaml(settings, monkeypatch):
 
     by_id = {p.id: p for p in cloud_images.all_presets(settings)}
 
-    # repo wins over built-in debian-12 (untouched by yaml)
+    # repo wins over template_dir's debian-12 (untouched by yaml)
     assert by_id["debian-12"].label == "repo debian"
-    # yaml override wins over both built-in and repo for the same id
+    # yaml override wins over template_dir and repo both, for the same id
     assert by_id["ubuntu-24.04"].label == "Ubuntu 24.04 LTS"
 
 
-def test_all_presets_includes_builtins_with_no_repo_or_yaml(tmp_path):
+def test_all_presets_empty_with_nothing_configured(tmp_path):
+    # No presets are hardcoded in Python any more — an unconfigured
+    # host's catalog is genuinely empty until template_dir/
+    # template_repo_url/cloud_image_presets: points somewhere.
     s = dataclasses.replace(auth._settings, datastore_paths=[tmp_path], cloud_image_presets=[])
+    assert cloud_images.all_presets(s) == []
+
+
+def test_all_presets_includes_bundled_templates_via_template_dir():
+    # The templates/ directory at the repo root ships the Ubuntu/Debian
+    # presets that used to be hardcoded in config.py — this confirms
+    # they're real, parseable template.yaml files, not just prose.
+    repo_root = Path(__file__).resolve().parent.parent
+    s = dataclasses.replace(
+        auth._settings, cloud_image_presets=[], template_dir=repo_root / "templates"
+    )
     ids = {p.id for p in cloud_images.all_presets(s)}
     assert {"ubuntu-24.04", "debian-12"} <= ids

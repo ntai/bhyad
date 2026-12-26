@@ -46,13 +46,15 @@ def sync(settings: Settings) -> None:
         raise TemplateRepoError(f"git sync failed: {result.stderr.strip()}")
 
 
-def list_synced_presets(settings: Settings) -> list[CloudImagePreset]:
-    """Scans <repo_dir>/templates/*/template.yaml — [] if sync() has never
-    run yet (or templates/ doesn't exist). A malformed manifest is logged
-    and skipped, same isolate-and-continue style as migration.py's
-    sweep_import_untracked_guests — one bad template.yaml never hides the
-    rest of the catalog."""
-    templates_dir = repo_dir(settings) / "templates"
+def scan_templates_dir(templates_dir: Path) -> list[CloudImagePreset]:
+    """Scans <templates_dir>/*/template.yaml — [] if the directory doesn't
+    exist. A malformed manifest is logged and skipped, same isolate-and-
+    continue style as migration.py's sweep_import_untracked_guests — one
+    bad template.yaml never hides the rest of the catalog. Shared by
+    list_synced_presets (templates_dir = <repo_dir>/templates) and
+    list_local_dir_presets (templates_dir = Settings.template_dir itself
+    — no extra "templates/" nesting needed when you're already pointing
+    straight at it)."""
     if not templates_dir.is_dir():
         return []
 
@@ -67,3 +69,15 @@ def list_synced_presets(settings: Settings) -> list[CloudImagePreset]:
         except Exception:
             logger.warning("skipping invalid template manifest %s", manifest, exc_info=True)
     return presets
+
+
+def list_synced_presets(settings: Settings) -> list[CloudImagePreset]:
+    """[] if sync() has never run yet (or templates/ doesn't exist)."""
+    return scan_templates_dir(repo_dir(settings) / "templates")
+
+
+def list_local_dir_presets(settings: Settings) -> list[CloudImagePreset]:
+    """[] if template_dir isn't configured (or doesn't exist)."""
+    if not settings.template_dir:
+        return []
+    return scan_templates_dir(settings.template_dir)

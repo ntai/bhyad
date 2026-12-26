@@ -41,6 +41,7 @@ def settings(tmp_path, tmp_path_factory):
                 "disk_size: 20G\n"
                 "packages: [nginx, git]\n"
                 "runcmd: ['echo hi']\n"
+                "description: \"Log in as 'ubuntu' with your SSH key, no password is set.\"\n"
             ),
         },
     )
@@ -67,6 +68,40 @@ def test_sync_clones_then_list_synced_presets_parses_manifest(settings):
     assert preset.disk_size == "20G"
     assert preset.packages == ["nginx", "git"]
     assert preset.runcmd == ["echo hi"]
+    assert preset.description == "Log in as 'ubuntu' with your SSH key, no password is set."
+
+
+def test_list_local_dir_presets_empty_when_unconfigured(tmp_path):
+    s = dataclasses.replace(auth._settings, datastore_paths=[tmp_path], template_dir=None)
+    assert template_repo.list_local_dir_presets(s) == []
+
+
+def test_list_local_dir_presets_parses_manifests_directly(tmp_path):
+    # Unlike the repo-synced case, template_dir points straight at the
+    # directory containing <id>/template.yaml entries — no extra
+    # "templates/" nesting, since the caller is already naming "my
+    # templates folder" directly.
+    template_dir = tmp_path / "my-templates"
+    (template_dir / "ubuntu-24.04").mkdir(parents=True)
+    (template_dir / "ubuntu-24.04" / "template.yaml").write_text(
+        "label: Ubuntu 24.04 LTS\nos_family: ubuntu\nurl: https://example.com/ubuntu-24.04.img\n"
+        "filename: ubuntu-24.04.img\ndisk_size: 20G\n"
+    )
+    s = dataclasses.replace(auth._settings, datastore_paths=[tmp_path], template_dir=template_dir)
+
+    presets = template_repo.list_local_dir_presets(s)
+
+    assert [p.id for p in presets] == ["ubuntu-24.04"]
+    assert presets[0].label == "Ubuntu 24.04 LTS"
+
+
+def test_list_local_dir_presets_skips_malformed_manifest(tmp_path):
+    template_dir = tmp_path / "my-templates"
+    (template_dir / "broken").mkdir(parents=True)
+    (template_dir / "broken" / "template.yaml").write_text("url: https://example.com/x.img\n")
+    s = dataclasses.replace(auth._settings, datastore_paths=[tmp_path], template_dir=template_dir)
+
+    assert template_repo.list_local_dir_presets(s) == []
 
 
 def test_sync_pulls_updates_on_second_call(settings):

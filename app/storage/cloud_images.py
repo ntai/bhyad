@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..config import DEFAULT_CLOUD_IMAGE_PRESETS, CloudImagePreset, Settings
+from ..config import CloudImagePreset, Settings
 from . import jobs as jobs_storage
 from . import template_repo
 
@@ -21,15 +21,18 @@ class CloudImageError(RuntimeError):
 
 
 def all_presets(settings: Settings) -> list[CloudImagePreset]:
-    """Built-in defaults -> git-synced templates -> bhyad.yaml overrides
-    (settings.cloud_image_presets — see config.py, that field holds only
-    the bhyad.yaml-sourced half), merged by id, later wins. Deliberately
-    not folded into Settings/get_settings() itself: that's @lru_cache'd
-    for the process lifetime, but "Sync now" needs to show newly-synced
-    templates immediately, so the repo half is read fresh from disk on
-    every call — cheap (a handful of small YAML files), unlike settings'
-    other one-time-at-startup work."""
-    by_id = {p.id: p for p in DEFAULT_CLOUD_IMAGE_PRESETS}
+    """template_dir -> git-synced templates (template_repo_url) ->
+    bhyad.yaml overrides (settings.cloud_image_presets — see config.py,
+    that field holds only the bhyad.yaml-sourced half), merged by id,
+    later wins. No presets are hardcoded in Python — see templates/ at
+    the repo root for the ones bhyad ships with; point template_dir at
+    that path to get them. Deliberately not folded into Settings/
+    get_settings() itself: that's @lru_cache'd for the process lifetime,
+    but both a template_dir edit and "Sync now" need to show up
+    immediately, so both halves are read fresh from disk on every call —
+    cheap (a handful of small YAML files), unlike settings' other
+    one-time-at-startup work."""
+    by_id = {p.id: p for p in template_repo.list_local_dir_presets(settings)}
     by_id.update({p.id: p for p in template_repo.list_synced_presets(settings)})
     by_id.update({p.id: p for p in settings.cloud_image_presets})
     return list(by_id.values())

@@ -110,6 +110,12 @@ class CloudImagePreset:
     # runs, so this is never silently combined with it.
     packages: list[str] = field(default_factory=list)
     runcmd: list[str] = field(default_factory=list)
+    # Free-text shown on the deploy form — what this template actually
+    # gets you (default login user, auth method, anything else a user
+    # would otherwise only discover by hitting it: e.g. "no password is
+    # set, SSH key only" is exactly the thing that tripped someone up
+    # before this field existed.
+    description: str = ""
 
     @classmethod
     def from_mapping(cls, preset_id: str, data: dict) -> CloudImagePreset:
@@ -127,32 +133,8 @@ class CloudImagePreset:
             disk_size=data.get("disk_size", "20G"),
             packages=list(data.get("packages") or []),
             runcmd=list(data.get("runcmd") or []),
+            description=data.get("description", ""),
         )
-
-
-# Ships with a couple of known-good presets so this works with zero
-# config. Public (not module-private) because app/storage/cloud_images.py's
-# all_presets() merges these with git-synced templates and bhyad.yaml
-# overrides — Settings.cloud_image_presets below only ever holds the
-# bhyad.yaml-sourced half of that merge, see get_settings below.
-DEFAULT_CLOUD_IMAGE_PRESETS = [
-    CloudImagePreset(
-        id="ubuntu-24.04",
-        label="Ubuntu 24.04 LTS",
-        os_family="ubuntu",
-        url="https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-        filename="ubuntu-24.04-server-cloudimg-amd64.img",
-        disk_size="20G",
-    ),
-    CloudImagePreset(
-        id="debian-12",
-        label="Debian 12 (bookworm)",
-        os_family="debian",
-        url="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
-        filename="debian-12-genericcloud-amd64.qcow2",
-        disk_size="20G",
-    ),
-]
 
 
 @dataclass(frozen=True)
@@ -189,11 +171,19 @@ class Settings:
     # smtp/keycloak_admin above — the feature is just hidden if empty.
     pxe_isos: list[PxeIsoConfig]
     # The bhyad.yaml cloud_image_presets: entries only — NOT merged with
-    # DEFAULT_CLOUD_IMAGE_PRESETS or a git-synced repo's templates here;
+    # template_dir/template_repo_url's templates here;
     # app/storage/cloud_images.py's all_presets() does that three-way
-    # merge (built-in < repo < this field), read fresh on every call so
-    # "Sync now" doesn't need a process restart to show up.
+    # merge (template_dir < template_repo_url < this field), read fresh
+    # on every call so a directory edit or "Sync now" doesn't need a
+    # process restart to show up. No built-in presets are hardcoded in
+    # Python any more — see templates/ at the repo root for the ones
+    # bhyad ships with, loaded only if template_dir points at them.
     cloud_image_presets: list[CloudImagePreset]
+    # Local directory of templates/<id>/template.yaml manifests (app/
+    # storage/template_repo.py's scan_templates_dir) — the non-git
+    # counterpart to template_repo_url below. None if unset, same
+    # "feature hidden if unconfigured" pattern as keycloak_admin/smtp.
+    template_dir: Path | None
     # Optional git repo of additional templates (app/storage/
     # template_repo.py) — None if unset, same "feature hidden if
     # unconfigured" pattern as keycloak_admin/smtp above.
@@ -292,6 +282,8 @@ def get_settings() -> Settings:
         if isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")
     ]
 
+    template_dir_str = config.get("template_dir")
+    template_dir = Path(template_dir_str) if template_dir_str else None
     template_repo_url = config.get("template_repo_url")
 
     return Settings(
@@ -310,5 +302,6 @@ def get_settings() -> Settings:
         smtp=smtp,
         pxe_isos=pxe_isos,
         cloud_image_presets=cloud_image_presets,
+        template_dir=template_dir,
         template_repo_url=template_repo_url,
     )
