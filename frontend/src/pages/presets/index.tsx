@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { List } from "@refinedev/antd";
 import { useGo, useList } from "@refinedev/core";
 import {
+  Alert,
   AutoComplete,
   Button,
   Card,
@@ -61,6 +62,7 @@ export function PresetsPage() {
   }));
 
   const [deployPresetId, setDeployPresetId] = useState<string>();
+  const selectedPreset = presets?.find((p) => p.id === deployPresetId);
   const [form] = Form.useForm<DeployFormValues>();
   const graphicsRes = Form.useWatch("graphics_res", form);
 
@@ -131,6 +133,11 @@ export function PresetsPage() {
             <Card key={preset.id} title={preset.label} style={{ width: 280 }}>
               <Space direction="vertical" style={{ width: "100%" }}>
                 <Tag>{preset.os_family}</Tag>
+                {preset.description && (
+                  <Typography.Paragraph type="secondary" ellipsis={{ rows: 3, tooltip: preset.description }}>
+                    {preset.description}
+                  </Typography.Paragraph>
+                )}
                 {preset.cached ? (
                   <Button
                     type="primary"
@@ -183,13 +190,21 @@ export function PresetsPage() {
       )}
 
       <Modal
-        title={`Deploy ${presets?.find((p) => p.id === deployPresetId)?.label ?? ""}`}
+        title={`Deploy ${selectedPreset?.label ?? ""}`}
         open={!!deployPresetId}
         onCancel={closeModal}
         onOk={() => form.submit()}
         confirmLoading={deploy.isPending}
         destroyOnClose
       >
+        {selectedPreset?.description && (
+          <Alert
+            type="info"
+            showIcon
+            message={selectedPreset.description}
+            style={{ marginBottom: 16 }}
+          />
+        )}
         <Form form={form} layout="vertical" onFinish={handleDeploy}>
           <Form.Item
             label="Name"

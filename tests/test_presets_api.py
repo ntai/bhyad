@@ -65,6 +65,7 @@ def test_api_list_presets_shows_cached_state(preset_settings):
         "cached": False,
         "packages": [],
         "runcmd": [],
+        "description": "",
     }
 
     raw = cloud_images.raw_path(preset_settings, "ubuntu-24.04")

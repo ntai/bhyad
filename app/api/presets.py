@@ -32,6 +32,7 @@ def _preset_out(settings, p) -> CloudImagePresetOut:
         cached=cloud_images.is_cached(settings, p.id),
         packages=p.packages,
         runcmd=p.runcmd,
+        description=p.description,
     )
 
 

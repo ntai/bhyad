@@ -862,6 +862,8 @@ export interface components {
             packages: string[];
             /** Runcmd */
             runcmd: string[];
+            /** Description */
+            description: string;
         };
         /** CreateDirectoryRequest */
         CreateDirectoryRequest: {
