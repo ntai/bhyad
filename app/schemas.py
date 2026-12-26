@@ -236,6 +236,54 @@ class DiskCopyJobOut(BaseModel):
         )
 
 
+class CloudImagePresetOut(BaseModel):
+    id: str
+    label: str
+    os_family: str
+    cached: bool
+
+
+class CloudImageDownloadJobOut(BaseModel):
+    id: str
+    preset_id: str
+    status: str
+    bytes_downloaded: int
+    total_bytes: int | None
+    error: str | None
+
+    @classmethod
+    def from_job(cls, job) -> CloudImageDownloadJobOut:
+        return cls(
+            id=job.id,
+            preset_id=job.preset_id,
+            status=job.status,
+            bytes_downloaded=job.bytes_downloaded,
+            total_bytes=job.total_bytes,
+            error=job.error,
+        )
+
+
+class PresetDeployRequest(BaseModel):
+    name: str
+    cpu: str = "2"
+    memory: str = "2G"
+    disk_size: str | None = None  # None = the preset's own default
+    switch: str | None = None
+    graphics: bool = True
+    graphics_res: str | None = None
+    hostname: str | None = None  # None = same as name
+    ssh_authorized_key: str
+    packages: list[str] = Field(default_factory=list)
+    runcmd: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        if not is_valid_name(value):
+            raise ValueError("invalid guest name")
+        return value
+
+
 class UserOut(BaseModel):
     id: str
     username: str

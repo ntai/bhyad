@@ -1,0 +1,247 @@
+import { useState } from "react";
+import { List } from "@refinedev/antd";
+import { useGo, useList } from "@refinedev/core";
+import {
+  AutoComplete,
+  Button,
+  Card,
+  Form,
+  Input,
+  Modal,
+  Progress,
+  Select,
+  Space,
+  Table,
+  Tag,
+  TreeSelect,
+  Typography,
+} from "antd";
+import { CloudDownloadOutlined, RocketOutlined } from "@ant-design/icons";
+import type { components } from "../../types/openapi";
+import { usePresets, usePresetDownloadJobs, usePresetMutations } from "../../providers/presets";
+import { useHostInfo } from "../../providers/host";
+import { useSwitches } from "../../providers/switches";
+import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
+import { MemorySizeInput } from "../../components/memory-size-input";
+import { DiskSizeInput } from "../../components/disk-size-input";
+import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
+
+type PresetDeployRequest = components["schemas"]["PresetDeployRequest"];
+type VmSummary = components["schemas"]["VmSummary"];
+
+type DeployFormValues = {
+  name: string;
+  hostname?: string;
+  ssh_authorized_key: string;
+  cpu: string;
+  memory: string;
+  disk_size?: string;
+  switch?: string;
+  packages?: string;
+  runcmd?: string;
+};
+
+export function PresetsPage() {
+  const go = useGo();
+  const { data: presets } = usePresets();
+  const { data: jobs } = usePresetDownloadJobs();
+  const { startDownload, deploy } = usePresetMutations();
+  const { data: host } = useHostInfo();
+  const { data: switchList } = useSwitches();
+  const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
+  const availableMemoryBytes = computeAvailableMemoryBytes(host?.memory_total_bytes, vmsResult.data);
+  const cpuOptions = Array.from({ length: host?.cpu_count ?? 0 }, (_, i) => {
+    const n = String(i + 1);
+    return { value: n, label: n };
+  });
+  const switchTreeData = (switchList ?? []).map((sw) => ({
+    title: `${sw.name} (${sw.bridge ?? "no bridge yet"})`,
+    value: sw.name,
+    key: sw.name,
+  }));
+
+  const [deployPresetId, setDeployPresetId] = useState<string>();
+  const [form] = Form.useForm<DeployFormValues>();
+  const graphicsRes = Form.useWatch("graphics_res", form);
+
+  const jobForPreset = (presetId: string) =>
+    jobs?.find((j) => j.preset_id === presetId && (j.status === "pending" || j.status === "downloading" || j.status === "converting"));
+
+  const closeModal = () => {
+    setDeployPresetId(undefined);
+    form.resetFields();
+  };
+
+  const handleDeploy = async (values: DeployFormValues) => {
+    if (!deployPresetId) return;
+    const payload: PresetDeployRequest = {
+      name: values.name,
+      hostname: values.hostname || undefined,
+      ssh_authorized_key: values.ssh_authorized_key,
+      cpu: values.cpu,
+      memory: values.memory,
+      disk_size: values.disk_size || undefined,
+      switch: values.switch,
+      graphics: true,
+      graphics_res: graphicsRes,
+      packages: (values.packages ?? "")
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean),
+      runcmd: (values.runcmd ?? "").split("\n").map((l) => l.trim()).filter(Boolean),
+    };
+    const vm = await deploy.mutateAsync({ presetId: deployPresetId, payload });
+    closeModal();
+    go({ to: `/vms/edit/${vm.name}` });
+  };
+
+  return (
+    <List title="Templates" headerButtons={() => null}>
+      <Typography.Paragraph type="secondary">
+        One-click VM deploy from cloud-init-enabled distro images — downloads the base image once
+        (cached for every future deploy of that preset), then creates and starts a ready-to-use VM
+        with no interactive install step.
+      </Typography.Paragraph>
+      <Space size="large" wrap>
+        {(presets ?? []).map((preset) => {
+          const activeJob = jobForPreset(preset.id);
+          return (
+            <Card key={preset.id} title={preset.label} style={{ width: 280 }}>
+              <Space direction="vertical" style={{ width: "100%" }}>
+                <Tag>{preset.os_family}</Tag>
+                {preset.cached ? (
+                  <Button
+                    type="primary"
+                    icon={<RocketOutlined />}
+                    block
+                    onClick={() => setDeployPresetId(preset.id)}
+                  >
+                    Deploy
+                  </Button>
+                ) : (
+                  <Button
+                    icon={<CloudDownloadOutlined />}
+                    block
+                    loading={!!activeJob || startDownload.isPending}
+                    onClick={() => startDownload.mutate(preset.id)}
+                  >
+                    {activeJob ? `${activeJob.status}…` : "Download"}
+                  </Button>
+                )}
+              </Space>
+            </Card>
+          );
+        })}
+      </Space>
+
+      {(jobs?.length ?? 0) > 0 && (
+        <>
+          <Typography.Title level={5} style={{ marginTop: 32 }}>
+            Downloads
+          </Typography.Title>
+          <Table dataSource={jobs} rowKey="id" pagination={false} size="small">
+            <Table.Column dataIndex="preset_id" title="Preset" />
+            <Table.Column dataIndex="status" title="Status" />
+            <Table.Column
+              title="Progress"
+              render={(_, job: { bytes_downloaded: number; total_bytes: number | null; status: string }) =>
+                job.total_bytes ? (
+                  <Progress
+                    percent={Math.round((job.bytes_downloaded / job.total_bytes) * 100)}
+                    status={job.status === "error" ? "exception" : undefined}
+                  />
+                ) : (
+                  formatBytes(job.bytes_downloaded)
+                )
+              }
+            />
+            <Table.Column dataIndex="error" title="Error" />
+          </Table>
+        </>
+      )}
+
+      <Modal
+        title={`Deploy ${presets?.find((p) => p.id === deployPresetId)?.label ?? ""}`}
+        open={!!deployPresetId}
+        onCancel={closeModal}
+        onOk={() => form.submit()}
+        confirmLoading={deploy.isPending}
+        destroyOnClose
+      >
+        <Form form={form} layout="vertical" onFinish={handleDeploy}>
+          <Form.Item
+            label="Name"
+            name="name"
+            rules={[{ required: true, pattern: /^[A-Za-z0-9_.-]+$/, message: "letters, digits, _ . - only" }]}
+          >
+            <Input placeholder="my-new-vm" />
+          </Form.Item>
+          <Form.Item label="Hostname" name="hostname" tooltip="Defaults to the VM name if left blank.">
+            <Input placeholder="same as name" />
+          </Form.Item>
+          <Form.Item
+            label="SSH public key"
+            name="ssh_authorized_key"
+            rules={[{ required: true, message: "an SSH public key is required to log in" }]}
+          >
+            <Input.TextArea rows={2} placeholder="ssh-ed25519 AAAA... me@laptop" />
+          </Form.Item>
+          <Form.Item
+            label="CPU"
+            name="cpu"
+            initialValue="2"
+            rules={[{ required: true, pattern: /^[1-9]\d*$/, message: "whole number of vCPUs" }]}
+          >
+            <AutoComplete options={cpuOptions} placeholder="2" style={{ width: 120 }} />
+          </Form.Item>
+          <Form.Item
+            label="Memory"
+            name="memory"
+            initialValue="2G"
+            tooltip={`Available for a new VM: ${formatBytes(availableMemoryBytes)}`}
+            rules={[
+              { required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 2G or 512M" },
+              {
+                validator: (_, value: string) =>
+                  !value || parseMemoryBytes(value) <= availableMemoryBytes
+                    ? Promise.resolve()
+                    : Promise.reject(new Error(`Exceeds available memory (${formatBytes(availableMemoryBytes)})`)),
+              },
+            ]}
+          >
+            <MemorySizeInput />
+          </Form.Item>
+          <Form.Item
+            label="Disk size"
+            name="disk_size"
+            tooltip="Defaults to the preset's own size; the image's filesystem grows to fill it automatically on first boot."
+          >
+            <DiskSizeInput />
+          </Form.Item>
+          <Form.Item label="Network switch" name="switch">
+            <TreeSelect
+              allowClear
+              showSearch
+              treeDefaultExpandAll
+              placeholder={switchTreeData.length ? "Pick a switch" : "No switches found"}
+              treeData={switchTreeData}
+            />
+          </Form.Item>
+          <Form.Item label="Resolution" name="graphics_res" initialValue={GRAPHICS_RESOLUTIONS[0]}>
+            <Select options={GRAPHICS_RESOLUTIONS.map((res) => ({ value: res, label: res }))} />
+          </Form.Item>
+          <Form.Item label="Extra packages" name="packages" tooltip="Comma-separated package names.">
+            <Input placeholder="nginx, git" />
+          </Form.Item>
+          <Form.Item
+            label="First-boot commands"
+            name="runcmd"
+            tooltip="One shell command per line, run once after cloud-init finishes."
+          >
+            <Input.TextArea rows={3} placeholder={"systemctl enable nginx\n..."} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </List>
+  );
+}

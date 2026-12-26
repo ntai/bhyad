@@ -7,6 +7,7 @@ import {
   DesktopOutlined,
   HddOutlined,
   ClusterOutlined,
+  RocketOutlined,
   SettingOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
@@ -28,6 +29,7 @@ import routerProvider, {
 } from "@refinedev/react-router";
 import { VmList, VmShow, VmCreatePage, VmEditPage } from "./pages/vms";
 import { IsoLibrary } from "./pages/isos";
+import { PresetsPage } from "./pages/presets";
 import { SwitchList } from "./pages/switches";
 import { SettingsPage } from "./pages/settings";
 import { UsersPage } from "./pages/users";
@@ -80,6 +82,11 @@ function App() {
                     meta: { label: "VMs", icon: <DesktopOutlined /> },
                   },
                   {
+                    name: "presets",
+                    list: "/templates",
+                    meta: { label: "Templates", icon: <RocketOutlined /> },
+                  },
+                  {
                     name: "isos",
                     list: "/storage",
                     meta: { label: "Storage", icon: <HddOutlined /> },
@@ -130,6 +137,7 @@ function App() {
                       <Route path="edit/:id" element={<VmEditPage />} />
                       <Route path="show/:id" element={<VmShow />} />
                     </Route>
+                    <Route path="/templates" element={<PresetsPage />} />
                     <Route path="/storage" element={<IsoLibrary />} />
                     <Route path="/switches" element={<SwitchList />} />
                     <Route path="/settings" element={<SettingsPage />} />

@@ -9,6 +9,7 @@ from . import keycloak_admin
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
+from .api.presets import router as presets_router
 from .api.settings import router as settings_router
 from .api.switches import router as switches_router
 from .api.users import router as users_router
@@ -28,6 +29,7 @@ app.add_middleware(
 )
 app.include_router(vms_router)
 app.include_router(isos_router)
+app.include_router(presets_router)
 app.include_router(switches_router)
 app.include_router(host_router)
 app.include_router(disks_router)

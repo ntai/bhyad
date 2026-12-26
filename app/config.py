@@ -90,6 +90,45 @@ class PxeIsoConfig:
 
 
 @dataclass(frozen=True)
+class CloudImagePreset:
+    """A cloud-init-enabled distro image bhyad can download, cache, and
+    deploy a VM straight from (see app/storage/cloud_images.py and
+    app/vmbhyve/cloud_init.py) — no installer run, same mechanism real
+    cloud providers use for "spin up a Linux box" (NoCloud cloud-init
+    datasource, seeded from a generated cidata ISO)."""
+
+    id: str
+    label: str
+    os_family: str  # "ubuntu" | "debian" — informational, for the UI
+    url: str
+    filename: str
+    disk_size: str
+
+
+# Ships with a couple of known-good presets so this works with zero
+# config; cloud_image_presets: in bhyad.yaml can add more or override one
+# of these by id (see get_settings below).
+_DEFAULT_CLOUD_IMAGE_PRESETS = [
+    CloudImagePreset(
+        id="ubuntu-24.04",
+        label="Ubuntu 24.04 LTS",
+        os_family="ubuntu",
+        url="https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
+        filename="ubuntu-24.04-server-cloudimg-amd64.img",
+        disk_size="20G",
+    ),
+    CloudImagePreset(
+        id="debian-12",
+        label="Debian 12 (bookworm)",
+        os_family="debian",
+        url="https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
+        filename="debian-12-genericcloud-amd64.qcow2",
+        disk_size="20G",
+    ),
+]
+
+
+@dataclass(frozen=True)
 class Settings:
     datastore_paths: list[Path]
     keycloak_issuer: str
@@ -122,6 +161,7 @@ class Settings:
     # boot-priority (see actions.attach_iso's boot_first). Optional like
     # smtp/keycloak_admin above — the feature is just hidden if empty.
     pxe_isos: list[PxeIsoConfig]
+    cloud_image_presets: list[CloudImagePreset]
 
 
 def _vm_dirs_from_db(database_url: str) -> list[str] | None:
@@ -210,6 +250,20 @@ def get_settings() -> Settings:
         if isinstance(item, dict) and item.get("url") and item.get("filename")
     ]
 
+    cloud_image_presets_by_id = {p.id: p for p in _DEFAULT_CLOUD_IMAGE_PRESETS}
+    for item in config.get("cloud_image_presets") or []:
+        if not (isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")):
+            continue
+        cloud_image_presets_by_id[item["id"]] = CloudImagePreset(
+            id=item["id"],
+            label=item.get("label", item["id"]),
+            os_family=item.get("os_family", ""),
+            url=item["url"],
+            filename=item["filename"],
+            disk_size=item.get("disk_size", "20G"),
+        )
+    cloud_image_presets = list(cloud_image_presets_by_id.values())
+
     return Settings(
         datastore_paths=datastore_paths,
         keycloak_issuer=issuer,
@@ -225,4 +279,5 @@ def get_settings() -> Settings:
         keycloak_admin_password=keycloak_admin_password,
         smtp=smtp,
         pxe_isos=pxe_isos,
+        cloud_image_presets=cloud_image_presets,
     )

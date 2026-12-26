@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
-from . import bhyve, netconf
+from . import bhyve, cloud_init, netconf
 from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest, to_config_dict
 
 _PIDFILE = "bhyad.pid"
@@ -30,6 +30,12 @@ _DEFAULT_GRAPHICS_RES = "1920x1200"
 GRAPHICS_RESOLUTIONS = frozenset(
     {"1920x1200", "1920x1080", "1600x1200", "1280x1024", "1024x768", "800x600"}
 )
+_SIZE_MULTIPLIERS = {"k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+
+
+def _parse_size_bytes(size: str) -> int:
+    """size must already be _SIZE_RE-validated before calling this."""
+    return int(size[:-1]) * _SIZE_MULTIPLIERS[size[-1].lower()]
 
 
 class VmActionError(RuntimeError):
@@ -164,6 +170,105 @@ def create_guest(
             )
             index += 1
 
+        network_rows: list[GuestNetwork] = []
+        if switch:
+            network_rows.append(
+                GuestNetwork(guest_name=name, network_index=0, type="virtio-net", switch=switch)
+            )
+
+        guest = GuestRecord(
+            name=name,
+            datastore_path=str(datastore_path),
+            cpu=cpu,
+            memory=memory,
+            loader="uefi",
+            uefi_vars=True,
+            graphics_enabled=graphics,
+            graphics_res=(graphics_res or _DEFAULT_GRAPHICS_RES) if graphics else None,
+            xhci_mouse=graphics,
+        )
+        storage_guests.insert_guest(session, guest, disk_rows, network_rows)
+    except Exception:
+        shutil.rmtree(guest_dir, ignore_errors=True)
+        raise
+
+
+def deploy_preset_guest(
+    session: Session,
+    datastore_path: Path,
+    name: str,
+    *,
+    base_image_path: Path,
+    cpu: str,
+    memory: str,
+    disk_size: str,
+    switch: str | None,
+    graphics: bool,
+    graphics_res: str | None,
+    hostname: str,
+    ssh_authorized_key: str,
+    packages: list[str],
+    runcmd: list[str],
+) -> None:
+    """Create a guest from an already-downloaded cloud image instead of a
+    blank disk: copies base_image_path (a cached, pre-converted raw image
+    — see app/storage/cloud_images.py; resolving and downloading it is
+    the caller's job, same "actions.py has no settings-DB access" split
+    attach_iso's docstring already describes) into the guest's own disk0,
+    grows it to disk_size, and attaches a generated cloud-init seed ISO
+    as disk1 so the image's own first-boot cloud-init run picks up
+    hostname/SSH key/packages/commands with no interactive install step.
+    Otherwise mirrors create_guest exactly (same validation, same
+    guest_dir.mkdir()-then-rollback-on-exception shape)."""
+    if not is_valid_name(name):
+        raise VmActionError("deploy", name, "invalid guest name")
+    if not _SIZE_RE.match(disk_size):
+        raise VmActionError("deploy", name, "disk size must look like 20G or 512M")
+    if graphics_res is not None and graphics_res not in GRAPHICS_RESOLUTIONS:
+        raise VmActionError("deploy", name, f"unsupported graphics resolution: {graphics_res!r}")
+    if not base_image_path.is_file():
+        raise VmActionError("deploy", name, f"base image not downloaded yet: {base_image_path}")
+
+    if storage_guests.get_guest(session, name) is not None:
+        raise VmActionError("deploy", name, "already exists")
+    guest_dir = datastore_path / name
+    if guest_dir.exists():
+        raise VmActionError("deploy", name, "already exists")
+
+    if switch:
+        try:
+            netconf.switch_interface(switch)
+        except netconf.NetworkError as exc:
+            raise VmActionError("deploy", name, str(exc)) from exc
+
+    guest_dir.mkdir(parents=True)
+    try:
+        disk_path = guest_dir / "disk0.img"
+        shutil.copyfile(base_image_path, disk_path)
+        disk_size_bytes = _parse_size_bytes(disk_size)
+        if disk_size_bytes < disk_path.stat().st_size:
+            raise VmActionError(
+                "deploy", name, f"disk size {disk_size!r} is smaller than the base image"
+            )
+        result = subprocess.run(
+            ["truncate", "-s", disk_size, str(disk_path)], capture_output=True, text=True, timeout=30
+        )
+        if result.returncode != 0:
+            raise VmActionError("deploy", name, f"failed to resize disk image: {result.stderr.strip()}")
+
+        seed_path = guest_dir / "seed.iso"
+        cloud_init.build_seed_iso(
+            seed_path,
+            hostname=hostname,
+            ssh_authorized_key=ssh_authorized_key,
+            packages=packages,
+            runcmd=runcmd,
+        )
+
+        disk_rows = [
+            GuestDisk(guest_name=name, disk_index=0, type="virtio-blk", dev="file", name="disk0.img"),
+            GuestDisk(guest_name=name, disk_index=1, type="ahci-cd", dev="file", name="seed.iso"),
+        ]
         network_rows: list[GuestNetwork] = []
         if switch:
             network_rows.append(

@@ -567,6 +567,125 @@ def test_create_guest_writes_conf_and_allocates_disk(tmp_path, db_session, monke
     assert (guest_dir / "disk0.img").exists()
 
 
+def _fake_build_seed_iso(dest_path, **kwargs):
+    dest_path.write_bytes(b"fake-seed-iso")
+
+
+def test_deploy_preset_guest_copies_base_image_and_creates_disks(tmp_path, db_session, monkeypatch):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    monkeypatch.setattr(actions.cloud_init, "build_seed_iso", _fake_build_seed_iso)
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x" * 1024)
+
+    actions.deploy_preset_guest(
+        db_session,
+        tmp_path,
+        "web1",
+        base_image_path=base_image,
+        cpu="2",
+        memory="1G",
+        disk_size="1M",
+        switch="public",
+        graphics=False,
+        graphics_res=None,
+        hostname="web1",
+        ssh_authorized_key="ssh-ed25519 AAAA me@laptop",
+        packages=["nginx"],
+        runcmd=["echo hi"],
+    )
+
+    guest_dir = tmp_path / "web1"
+    disk0 = guest_dir / "disk0.img"
+    assert disk0.stat().st_size == 1024 * 1024
+    assert disk0.read_bytes()[:1024] == b"x" * 1024
+    assert (guest_dir / "seed.iso").read_bytes() == b"fake-seed-iso"
+
+    row = db_session.get(GuestRecord, "web1")
+    assert row is not None
+    assert row.cpu == "2"
+    assert row.memory == "1G"
+    assert row.loader == "uefi"
+    disks = storage_guests.list_disks(db_session, "web1")
+    assert disks[0].type == "virtio-blk"
+    assert disks[0].dev == "file"
+    assert disks[0].name == "disk0.img"
+    assert disks[1].type == "ahci-cd"
+    assert disks[1].dev == "file"
+    assert disks[1].name == "seed.iso"
+    networks = storage_guests.list_networks(db_session, "web1")
+    assert networks[0].switch == "public"
+
+
+def test_deploy_preset_guest_rejects_missing_base_image(tmp_path, db_session):
+    with pytest.raises(actions.VmActionError, match="not downloaded yet"):
+        actions.deploy_preset_guest(
+            db_session,
+            tmp_path,
+            "web1",
+            base_image_path=tmp_path / "ghost.raw",
+            cpu="2",
+            memory="1G",
+            disk_size="1M",
+            switch=None,
+            graphics=False,
+            graphics_res=None,
+            hostname="web1",
+            ssh_authorized_key="ssh-ed25519 AAAA",
+            packages=[],
+            runcmd=[],
+        )
+    assert db_session.get(GuestRecord, "web1") is None
+
+
+def test_deploy_preset_guest_rejects_disk_size_smaller_than_base_image(tmp_path, db_session):
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x" * (2 * 1024 * 1024))
+
+    with pytest.raises(actions.VmActionError, match="smaller than the base image"):
+        actions.deploy_preset_guest(
+            db_session,
+            tmp_path,
+            "web1",
+            base_image_path=base_image,
+            cpu="2",
+            memory="1G",
+            disk_size="1M",
+            switch=None,
+            graphics=False,
+            graphics_res=None,
+            hostname="web1",
+            ssh_authorized_key="ssh-ed25519 AAAA",
+            packages=[],
+            runcmd=[],
+        )
+    assert db_session.get(GuestRecord, "web1") is None
+    assert not (tmp_path / "web1").exists()
+
+
+def test_deploy_preset_guest_rejects_existing_name(tmp_path, db_session):
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x")
+    insert_guest(db_session, "web1", datastore_path=tmp_path)
+
+    with pytest.raises(actions.VmActionError, match="already exists"):
+        actions.deploy_preset_guest(
+            db_session,
+            tmp_path,
+            "web1",
+            base_image_path=base_image,
+            cpu="2",
+            memory="1G",
+            disk_size="1M",
+            switch=None,
+            graphics=False,
+            graphics_res=None,
+            hostname="web1",
+            ssh_authorized_key="ssh-ed25519 AAAA",
+            packages=[],
+            runcmd=[],
+        )
+
+
 def test_create_guest_uses_custom_graphics_resolution(tmp_path, db_session):
     actions.create_guest(
         db_session,

@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+from sqlalchemy.orm import Session, sessionmaker
+
+from ..config import CloudImagePreset, Settings
+from . import jobs as jobs_storage
+
+_CHUNK_SIZE = 1024 * 1024
+_KIND = "cloud_image_download"
+_QEMU_IMG_TIMEOUT = 1800
+
+
+class CloudImageError(RuntimeError):
+    pass
+
+
+def _find_preset(settings: Settings, preset_id: str) -> CloudImagePreset:
+    preset = next((p for p in settings.cloud_image_presets if p.id == preset_id), None)
+    if preset is None:
+        raise CloudImageError(f"unknown preset: {preset_id!r}")
+    return preset
+
+
+def cache_dir(settings: Settings) -> Path:
+    return settings.datastore_paths[0] / ".cloud-images"
+
+
+def raw_path(settings: Settings, preset_id: str) -> Path:
+    return cache_dir(settings) / f"{preset_id}.raw"
+
+
+def is_cached(settings: Settings, preset_id: str) -> bool:
+    return raw_path(settings, preset_id).is_file()
+
+
+@dataclass(frozen=True)
+class DownloadJobView:
+    id: str
+    preset_id: str
+    status: str
+    bytes_downloaded: int
+    total_bytes: int | None
+    error: str | None
+
+
+def _to_view(job) -> DownloadJobView:
+    return DownloadJobView(
+        id=job.id,
+        preset_id=job.payload["preset_id"],
+        status=job.status,
+        bytes_downloaded=job.progress_bytes,
+        total_bytes=job.total_bytes,
+        error=job.error,
+    )
+
+
+def create_download_job(session: Session, settings: Settings, preset_id: str) -> DownloadJobView:
+    preset = _find_preset(settings, preset_id)
+    if is_cached(settings, preset_id):
+        raise CloudImageError(f"{preset_id!r} is already downloaded")
+
+    directory = cache_dir(settings)
+    directory.mkdir(parents=True, exist_ok=True)
+    src_path = directory / f"{preset_id}.src"
+
+    job = jobs_storage.create_job(
+        session,
+        _KIND,
+        {
+            "preset_id": preset_id,
+            "url": preset.url,
+            "src_path": str(src_path),
+            "raw_path": str(raw_path(settings, preset_id)),
+        },
+    )
+    return _to_view(job)
+
+
+def get_job(session: Session, job_id: str) -> DownloadJobView | None:
+    job = jobs_storage.get_job(session, job_id)
+    return _to_view(job) if job is not None and job.kind == _KIND else None
+
+
+def list_jobs(session: Session) -> list[DownloadJobView]:
+    return [_to_view(job) for job in jobs_storage.list_jobs(session, _KIND)]
+
+
+def _convert_to_raw(src_path: Path, raw_path: Path) -> None:
+    """qemu-img autodetects the source format (qcow2 either way — Ubuntu's
+    cloud image is qcow2 despite its .img extension, Debian's is an
+    explicit .qcow2), so no format needs to be told upfront. Converts to a
+    .tmp sibling first so a crash/failure never leaves a half-written
+    file at raw_path looking like a valid cached image."""
+    tmp_raw = raw_path.with_name(raw_path.name + ".tmp")
+    try:
+        result = subprocess.run(
+            ["qemu-img", "convert", "-O", "raw", str(src_path), str(tmp_raw)],
+            capture_output=True,
+            text=True,
+            timeout=_QEMU_IMG_TIMEOUT,
+        )
+        if result.returncode != 0:
+            raise CloudImageError(f"qemu-img convert failed: {result.stderr.strip()}")
+        tmp_raw.rename(raw_path)
+    finally:
+        tmp_raw.unlink(missing_ok=True)
+        # Only the converted raw image is cached long-term — the
+        # downloaded qcow2 is pure intermediate state, whether conversion
+        # just succeeded or failed; either way the next attempt (if any)
+        # downloads fresh rather than guessing whether a leftover .src is
+        # still intact.
+        src_path.unlink(missing_ok=True)
+
+
+def run_download_job(session_factory: sessionmaker[Session], job_id: str) -> None:
+    """Downloads the preset's image to a .src file, then converts it to
+    the raw format bhyve's virtio-blk needs — see
+    jobs_storage.run_stream_to_file_job for the shared chunked-copy-with-
+    progress download mechanics (identical to isos.run_download_job) and
+    its on_complete hook, which is what the conversion step runs under."""
+    session = session_factory()
+    try:
+        job = jobs_storage.get_job(session, job_id)
+        if job is None:
+            return
+        url = job.payload["url"]
+        src_path = Path(job.payload["src_path"])
+        target_raw_path = Path(job.payload["raw_path"])
+    finally:
+        session.close()
+
+    def open_stream() -> tuple:
+        stream_cm = httpx.stream("GET", url, follow_redirects=True, timeout=30)
+        response = stream_cm.__enter__()
+        try:
+            response.raise_for_status()
+        except Exception:
+            stream_cm.__exit__(None, None, None)
+            raise
+        content_length = response.headers.get("content-length")
+        total = int(content_length) if content_length else None
+
+        def chunks():
+            try:
+                yield from response.iter_bytes(_CHUNK_SIZE)
+            finally:
+                stream_cm.__exit__(None, None, None)
+
+        return chunks(), total
+
+    jobs_storage.run_stream_to_file_job(
+        session_factory,
+        job_id,
+        open_stream=open_stream,
+        dest_path=src_path,
+        running_status="downloading",
+        on_complete=lambda path: _convert_to_raw(path, target_raw_path),
+        on_complete_status="converting",
+    )

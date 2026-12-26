@@ -386,6 +386,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Presets */
+        get: operations["get_presets_api_presets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/presets/{preset_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Download Preset Image */
+        post: operations["download_preset_image_api_presets__preset_id__download_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/presets/download-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Download Jobs */
+        get: operations["get_download_jobs_api_presets_download_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/presets/download-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Download Job */
+        get: operations["get_download_job_api_presets_download_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/presets/{preset_id}/deploy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deploy Preset */
+        post: operations["deploy_preset_api_presets__preset_id__deploy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/switches": {
         parameters: {
             query?: never;
@@ -731,6 +816,32 @@ export interface components {
              */
             boot_first: boolean;
         };
+        /** CloudImageDownloadJobOut */
+        CloudImageDownloadJobOut: {
+            /** Id */
+            id: string;
+            /** Preset Id */
+            preset_id: string;
+            /** Status */
+            status: string;
+            /** Bytes Downloaded */
+            bytes_downloaded: number;
+            /** Total Bytes */
+            total_bytes: number | null;
+            /** Error */
+            error: string | null;
+        };
+        /** CloudImagePresetOut */
+        CloudImagePresetOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Os Family */
+            os_family: string;
+            /** Cached */
+            cached: boolean;
+        };
         /** CreateDirectoryRequest */
         CreateDirectoryRequest: {
             /** Parent */
@@ -956,6 +1067,40 @@ export interface components {
             switch: string | null;
             /** Mac */
             mac: string | null;
+        };
+        /** PresetDeployRequest */
+        PresetDeployRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Cpu
+             * @default 2
+             */
+            cpu: string;
+            /**
+             * Memory
+             * @default 2G
+             */
+            memory: string;
+            /** Disk Size */
+            disk_size?: string | null;
+            /** Switch */
+            switch?: string | null;
+            /**
+             * Graphics
+             * @default true
+             */
+            graphics: boolean;
+            /** Graphics Res */
+            graphics_res?: string | null;
+            /** Hostname */
+            hostname?: string | null;
+            /** Ssh Authorized Key */
+            ssh_authorized_key: string;
+            /** Packages */
+            packages?: string[];
+            /** Runcmd */
+            runcmd?: string[];
         };
         /** PxeIsoOut */
         PxeIsoOut: {
@@ -1985,6 +2130,143 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IsoDownloadJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_presets_api_presets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImagePresetOut"][];
+                };
+            };
+        };
+    };
+    download_preset_image_api_presets__preset_id__download_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImageDownloadJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_download_jobs_api_presets_download_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImageDownloadJobOut"][];
+                };
+            };
+        };
+    };
+    get_download_job_api_presets_download_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImageDownloadJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deploy_preset_api_presets__preset_id__deploy_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresetDeployRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VmSummary"];
                 };
             };
             /** @description Validation Error */
