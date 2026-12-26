@@ -7,8 +7,9 @@ from pathlib import Path
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..config import CloudImagePreset, Settings
+from ..config import DEFAULT_CLOUD_IMAGE_PRESETS, CloudImagePreset, Settings
 from . import jobs as jobs_storage
+from . import template_repo
 
 _CHUNK_SIZE = 1024 * 1024
 _KIND = "cloud_image_download"
@@ -19,8 +20,23 @@ class CloudImageError(RuntimeError):
     pass
 
 
+def all_presets(settings: Settings) -> list[CloudImagePreset]:
+    """Built-in defaults -> git-synced templates -> bhyad.yaml overrides
+    (settings.cloud_image_presets — see config.py, that field holds only
+    the bhyad.yaml-sourced half), merged by id, later wins. Deliberately
+    not folded into Settings/get_settings() itself: that's @lru_cache'd
+    for the process lifetime, but "Sync now" needs to show newly-synced
+    templates immediately, so the repo half is read fresh from disk on
+    every call — cheap (a handful of small YAML files), unlike settings'
+    other one-time-at-startup work."""
+    by_id = {p.id: p for p in DEFAULT_CLOUD_IMAGE_PRESETS}
+    by_id.update({p.id: p for p in template_repo.list_synced_presets(settings)})
+    by_id.update({p.id: p for p in settings.cloud_image_presets})
+    return list(by_id.values())
+
+
 def _find_preset(settings: Settings, preset_id: str) -> CloudImagePreset:
-    preset = next((p for p in settings.cloud_image_presets if p.id == preset_id), None)
+    preset = next((p for p in all_presets(settings) if p.id == preset_id), None)
     if preset is None:
         raise CloudImageError(f"unknown preset: {preset_id!r}")
     return preset

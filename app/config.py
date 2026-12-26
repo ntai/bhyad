@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -103,12 +103,39 @@ class CloudImagePreset:
     url: str
     filename: str
     disk_size: str
+    # Defaults a template (built-in, bhyad.yaml, or git-synced — see
+    # app/storage/template_repo.py) can suggest for the deploy form's
+    # "extra packages"/"first-boot commands" fields. Prefilled, not
+    # merged — whatever the user submits at deploy time is what actually
+    # runs, so this is never silently combined with it.
+    packages: list[str] = field(default_factory=list)
+    runcmd: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_mapping(cls, preset_id: str, data: dict) -> CloudImagePreset:
+        """Shared with app/storage/template_repo.py's template.yaml parsing
+        — bhyad.yaml's cloud_image_presets: entries and a git-synced
+        template's manifest are the same shape, just read from different
+        places. Raises KeyError if url/filename are missing; callers
+        decide whether that should skip the entry or fail loudly."""
+        return cls(
+            id=preset_id,
+            label=data.get("label", preset_id),
+            os_family=data.get("os_family", ""),
+            url=data["url"],
+            filename=data["filename"],
+            disk_size=data.get("disk_size", "20G"),
+            packages=list(data.get("packages") or []),
+            runcmd=list(data.get("runcmd") or []),
+        )
 
 
 # Ships with a couple of known-good presets so this works with zero
-# config; cloud_image_presets: in bhyad.yaml can add more or override one
-# of these by id (see get_settings below).
-_DEFAULT_CLOUD_IMAGE_PRESETS = [
+# config. Public (not module-private) because app/storage/cloud_images.py's
+# all_presets() merges these with git-synced templates and bhyad.yaml
+# overrides — Settings.cloud_image_presets below only ever holds the
+# bhyad.yaml-sourced half of that merge, see get_settings below.
+DEFAULT_CLOUD_IMAGE_PRESETS = [
     CloudImagePreset(
         id="ubuntu-24.04",
         label="Ubuntu 24.04 LTS",
@@ -161,7 +188,16 @@ class Settings:
     # boot-priority (see actions.attach_iso's boot_first). Optional like
     # smtp/keycloak_admin above — the feature is just hidden if empty.
     pxe_isos: list[PxeIsoConfig]
+    # The bhyad.yaml cloud_image_presets: entries only — NOT merged with
+    # DEFAULT_CLOUD_IMAGE_PRESETS or a git-synced repo's templates here;
+    # app/storage/cloud_images.py's all_presets() does that three-way
+    # merge (built-in < repo < this field), read fresh on every call so
+    # "Sync now" doesn't need a process restart to show up.
     cloud_image_presets: list[CloudImagePreset]
+    # Optional git repo of additional templates (app/storage/
+    # template_repo.py) — None if unset, same "feature hidden if
+    # unconfigured" pattern as keycloak_admin/smtp above.
+    template_repo_url: str | None
 
 
 def _vm_dirs_from_db(database_url: str) -> list[str] | None:
@@ -250,19 +286,13 @@ def get_settings() -> Settings:
         if isinstance(item, dict) and item.get("url") and item.get("filename")
     ]
 
-    cloud_image_presets_by_id = {p.id: p for p in _DEFAULT_CLOUD_IMAGE_PRESETS}
-    for item in config.get("cloud_image_presets") or []:
-        if not (isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")):
-            continue
-        cloud_image_presets_by_id[item["id"]] = CloudImagePreset(
-            id=item["id"],
-            label=item.get("label", item["id"]),
-            os_family=item.get("os_family", ""),
-            url=item["url"],
-            filename=item["filename"],
-            disk_size=item.get("disk_size", "20G"),
-        )
-    cloud_image_presets = list(cloud_image_presets_by_id.values())
+    cloud_image_presets = [
+        CloudImagePreset.from_mapping(item["id"], item)
+        for item in (config.get("cloud_image_presets") or [])
+        if isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")
+    ]
+
+    template_repo_url = config.get("template_repo_url")
 
     return Settings(
         datastore_paths=datastore_paths,
@@ -280,4 +310,5 @@ def get_settings() -> Settings:
         smtp=smtp,
         pxe_isos=pxe_isos,
         cloud_image_presets=cloud_image_presets,
+        template_repo_url=template_repo_url,
     )

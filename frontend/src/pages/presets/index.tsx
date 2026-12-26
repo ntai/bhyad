@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { List } from "@refinedev/antd";
 import { useGo, useList } from "@refinedev/core";
 import {
@@ -16,7 +16,7 @@ import {
   TreeSelect,
   Typography,
 } from "antd";
-import { CloudDownloadOutlined, RocketOutlined } from "@ant-design/icons";
+import { CloudDownloadOutlined, RocketOutlined, SyncOutlined } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { usePresets, usePresetDownloadJobs, usePresetMutations } from "../../providers/presets";
 import { useHostInfo } from "../../providers/host";
@@ -45,7 +45,7 @@ export function PresetsPage() {
   const go = useGo();
   const { data: presets } = usePresets();
   const { data: jobs } = usePresetDownloadJobs();
-  const { startDownload, deploy } = usePresetMutations();
+  const { startDownload, deploy, sync } = usePresetMutations();
   const { data: host } = useHostInfo();
   const { data: switchList } = useSwitches();
   const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
@@ -72,6 +72,20 @@ export function PresetsPage() {
     form.resetFields();
   };
 
+  // Runs after the (destroyOnClose) modal/form has actually mounted for
+  // this preset, not at click time — a template's packages/runcmd are a
+  // prefill the user can still edit, not something merged in later, so
+  // this is the only place they ever get applied.
+  useEffect(() => {
+    if (!deployPresetId) return;
+    const preset = presets?.find((p) => p.id === deployPresetId);
+    if (!preset) return;
+    form.setFieldsValue({
+      packages: preset.packages.join(", "),
+      runcmd: preset.runcmd.join("\n"),
+    });
+  }, [deployPresetId, presets, form]);
+
   const handleDeploy = async (values: DeployFormValues) => {
     if (!deployPresetId) return;
     const payload: PresetDeployRequest = {
@@ -96,11 +110,19 @@ export function PresetsPage() {
   };
 
   return (
-    <List title="Templates" headerButtons={() => null}>
+    <List
+      title="Templates"
+      headerButtons={() => (
+        <Button icon={<SyncOutlined />} loading={sync.isPending} onClick={() => sync.mutate()}>
+          Sync now
+        </Button>
+      )}
+    >
       <Typography.Paragraph type="secondary">
         One-click VM deploy from cloud-init-enabled distro images — downloads the base image once
         (cached for every future deploy of that preset), then creates and starts a ready-to-use VM
-        with no interactive install step.
+        with no interactive install step. "Sync now" pulls the latest templates from the
+        configured git repo, if one's set up.
       </Typography.Paragraph>
       <Space size="large" wrap>
         {(presets ?? []).map((preset) => {

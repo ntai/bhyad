@@ -403,6 +403,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/presets/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Templates */
+        post: operations["sync_templates_api_presets_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/presets/{preset_id}/download": {
         parameters: {
             query?: never;
@@ -841,6 +858,10 @@ export interface components {
             os_family: string;
             /** Cached */
             cached: boolean;
+            /** Packages */
+            packages: string[];
+            /** Runcmd */
+            runcmd: string[];
         };
         /** CreateDirectoryRequest */
         CreateDirectoryRequest: {
@@ -2144,6 +2165,26 @@ export interface operations {
         };
     };
     get_presets_api_presets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImagePresetOut"][];
+                };
+            };
+        };
+    };
+    sync_templates_api_presets_sync_post: {
         parameters: {
             query?: never;
             header?: never;

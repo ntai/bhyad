@@ -127,3 +127,34 @@ def test_run_download_job_marks_error_when_conversion_fails(session, settings, m
     refreshed = cloud_images.get_job(session, job.id)
     assert refreshed.status == "error"
     assert "bad image" in refreshed.error
+
+
+def _preset(preset_id, label):
+    return CloudImagePreset(
+        id=preset_id, label=label, os_family="linux", url="https://example.com/x.img", filename="x.img",
+        disk_size="20G",
+    )
+
+
+def test_all_presets_precedence_builtin_repo_yaml(settings, monkeypatch):
+    # settings (the fixture) already carries a bhyad.yaml-style override
+    # for "ubuntu-24.04" with label "Ubuntu 24.04 LTS" — the built-in's
+    # own label differs, so seeing it confirms yaml wins over built-in.
+    monkeypatch.setattr(
+        cloud_images.template_repo,
+        "list_synced_presets",
+        lambda s: [_preset("debian-12", "repo debian"), _preset("ubuntu-24.04", "repo ubuntu")],
+    )
+
+    by_id = {p.id: p for p in cloud_images.all_presets(settings)}
+
+    # repo wins over built-in debian-12 (untouched by yaml)
+    assert by_id["debian-12"].label == "repo debian"
+    # yaml override wins over both built-in and repo for the same id
+    assert by_id["ubuntu-24.04"].label == "Ubuntu 24.04 LTS"
+
+
+def test_all_presets_includes_builtins_with_no_repo_or_yaml(tmp_path):
+    s = dataclasses.replace(auth._settings, datastore_paths=[tmp_path], cloud_image_presets=[])
+    ids = {p.id for p in cloud_images.all_presets(s)}
+    assert {"ubuntu-24.04", "debian-12"} <= ids

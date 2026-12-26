@@ -9,6 +9,7 @@ from ..db import get_session, get_session_factory
 from ..schemas import CloudImageDownloadJobOut, CloudImagePresetOut, PresetDeployRequest, VmSummary
 from ..storage import cloud_images
 from ..storage import guests as guests_storage
+from ..storage import template_repo
 from ..vmbhyve import actions
 from ..vmbhyve.guest import find_guest_datastore, load_guest
 
@@ -17,21 +18,40 @@ router = APIRouter(prefix="/api/presets", tags=["presets"])
 
 def _find_preset_or_404(preset_id: str):
     settings = get_settings()
-    preset = next((p for p in settings.cloud_image_presets if p.id == preset_id), None)
+    preset = next((p for p in cloud_images.all_presets(settings) if p.id == preset_id), None)
     if preset is None:
         raise HTTPException(status_code=404, detail=f"preset {preset_id!r} not found")
     return settings, preset
 
 
+def _preset_out(settings, p) -> CloudImagePresetOut:
+    return CloudImagePresetOut(
+        id=p.id,
+        label=p.label,
+        os_family=p.os_family,
+        cached=cloud_images.is_cached(settings, p.id),
+        packages=p.packages,
+        runcmd=p.runcmd,
+    )
+
+
 @router.get("", response_model=list[CloudImagePresetOut])
 def get_presets(user: User = Depends(require_viewer)) -> list[CloudImagePresetOut]:
     settings = get_settings()
-    return [
-        CloudImagePresetOut(
-            id=p.id, label=p.label, os_family=p.os_family, cached=cloud_images.is_cached(settings, p.id)
-        )
-        for p in settings.cloud_image_presets
-    ]
+    return [_preset_out(settings, p) for p in cloud_images.all_presets(settings)]
+
+
+@router.post("/sync", response_model=list[CloudImagePresetOut])
+def sync_templates(
+    user: User = Depends(require_operator),
+) -> list[CloudImagePresetOut]:
+    settings = get_settings()
+    try:
+        template_repo.sync(settings)
+    except template_repo.TemplateRepoError as exc:
+        status_code = 503 if "not configured" in str(exc) else 409
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    return [_preset_out(settings, p) for p in cloud_images.all_presets(settings)]
 
 
 @router.post("/{preset_id}/download", status_code=202, response_model=CloudImageDownloadJobOut)

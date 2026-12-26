@@ -16,6 +16,7 @@ from .api.users import router as users_router
 from .api.vms import router as vms_router
 from .config import get_settings
 from .db import get_session_factory, init_db
+from .storage import template_repo
 from .vmbhyve.migration import sweep_import_untracked_guests
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,16 @@ except Exception:
     # Users portal (keycloak_admin/smtp) is optional — a Keycloak hiccup
     # or not-yet-configured admin client must not block the app starting.
     logger.warning("failed to sync SMTP settings into Keycloak", exc_info=True)
+
+try:
+    template_repo.sync(get_settings())
+except template_repo.TemplateRepoError as exc:
+    # template_repo_url is optional (unset raises this same error, logged
+    # at debug rather than warning since "not configured" isn't trouble);
+    # a real git failure (unreachable remote, bad URL) also must not block
+    # startup — the existing (if any) synced templates just go stale
+    # until the next successful sync.
+    logger.debug("template repo sync skipped/failed: %s", exc)
 
 
 @app.get("/healthz")

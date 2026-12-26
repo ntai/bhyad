@@ -241,6 +241,8 @@ class CloudImagePresetOut(BaseModel):
     label: str
     os_family: str
     cached: bool
+    packages: list[str]
+    runcmd: list[str]
 
 
 class CloudImageDownloadJobOut(BaseModel):

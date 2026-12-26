@@ -44,21 +44,35 @@ def preset_settings(tmp_path, monkeypatch):
     return fake_settings
 
 
+def _find(entries, preset_id):
+    return next(e for e in entries if e["id"] == preset_id)
+
+
 def test_api_list_presets_shows_cached_state(preset_settings):
+    # all_presets() always includes the built-in defaults (debian-12
+    # alongside this fixture's ubuntu-24.04 override) — only the
+    # cached-state transition under test is asserted here, not the full
+    # catalog shape.
     token = make_token(["vm-viewer"])
 
     resp = client.get("/api/presets", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
-    assert resp.json() == [
-        {"id": "ubuntu-24.04", "label": "Ubuntu 24.04 LTS", "os_family": "ubuntu", "cached": False}
-    ]
+    entry = _find(resp.json(), "ubuntu-24.04")
+    assert entry == {
+        "id": "ubuntu-24.04",
+        "label": "Ubuntu 24.04 LTS",
+        "os_family": "ubuntu",
+        "cached": False,
+        "packages": [],
+        "runcmd": [],
+    }
 
     raw = cloud_images.raw_path(preset_settings, "ubuntu-24.04")
     raw.parent.mkdir(parents=True)
     raw.write_bytes(b"x")
 
     resp = client.get("/api/presets", headers={"Authorization": f"Bearer {token}"})
-    assert resp.json()[0]["cached"] is True
+    assert _find(resp.json(), "ubuntu-24.04")["cached"] is True
 
 
 def test_api_download_job_lifecycle(preset_settings, monkeypatch):
@@ -153,4 +167,50 @@ def test_api_requires_operator_for_write_endpoints(preset_settings):
     resp = client.post(
         "/api/presets/ubuntu-24.04/download", headers={"Authorization": f"Bearer {token}"}
     )
+    assert resp.status_code == 403
+
+
+def test_api_sync_templates_returns_refreshed_catalog(preset_settings, monkeypatch):
+    sync_calls = []
+    monkeypatch.setattr(presets_module.template_repo, "sync", lambda s: sync_calls.append(s))
+    token = make_token(["vm-operator"])
+
+    resp = client.post("/api/presets/sync", headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 200
+    assert len(sync_calls) == 1
+    assert _find(resp.json(), "ubuntu-24.04")
+
+
+def test_api_sync_templates_not_configured_returns_503(preset_settings, monkeypatch):
+    from app.storage import template_repo
+
+    def raise_not_configured(s):
+        raise template_repo.TemplateRepoError("template_repo_url is not configured")
+
+    monkeypatch.setattr(presets_module.template_repo, "sync", raise_not_configured)
+    token = make_token(["vm-operator"])
+
+    resp = client.post("/api/presets/sync", headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 503
+
+
+def test_api_sync_templates_git_failure_returns_409(preset_settings, monkeypatch):
+    from app.storage import template_repo
+
+    def raise_git_failure(s):
+        raise template_repo.TemplateRepoError("git sync failed: unreachable")
+
+    monkeypatch.setattr(presets_module.template_repo, "sync", raise_git_failure)
+    token = make_token(["vm-operator"])
+
+    resp = client.post("/api/presets/sync", headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 409
+
+
+def test_api_sync_templates_requires_operator(preset_settings):
+    token = make_token(["vm-viewer"])
+    resp = client.post("/api/presets/sync", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 403

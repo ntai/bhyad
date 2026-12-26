@@ -71,5 +71,13 @@ export function usePresetMutations() {
     onError,
   });
 
-  return { startDownload, deploy };
+  const sync = useMutation({
+    mutationFn: async () => unwrap(await apiClient.POST("/api/presets/sync")),
+    // The route already returns the refreshed catalog, so just replace
+    // the cached list directly rather than invalidating + refetching.
+    onSuccess: (data) => qc.setQueryData(["presets"], data),
+    onError,
+  });
+
+  return { startDownload, deploy, sync };
 }
