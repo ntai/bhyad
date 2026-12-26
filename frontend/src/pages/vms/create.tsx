@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Create, useForm } from "@refinedev/antd";
-import { useList } from "@refinedev/core";
+import { useGo, useList } from "@refinedev/core";
 import { AutoComplete, Button, Checkbox, Form, Input, Select, Space, TreeSelect, Typography } from "antd";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
@@ -19,6 +19,7 @@ type VmSummary = components["schemas"]["VmSummary"];
 type DiskSpec = components["schemas"]["DiskSpec"];
 
 export function VmCreatePage() {
+  const go = useGo();
   const { formProps, saveButtonProps } = useForm<VmCreate>({ resource: "vms" });
   // Which disk rows (by Form.List field key) attach an existing disk image
   // instead of allocating a new one — tracked outside the form since it
@@ -87,7 +88,16 @@ export function VmCreatePage() {
   }, [hasPublicSwitch]);
 
   return (
-    <Create title="Create VM" saveButtonProps={saveButtonProps}>
+    <Create
+      title="Create VM"
+      saveButtonProps={saveButtonProps}
+      footerButtons={({ defaultButtons }) => (
+        <>
+          <Button onClick={() => go({ to: "/vms" })}>Cancel</Button>
+          {defaultButtons}
+        </>
+      )}
+    >
       <Form {...formProps} onFinish={handleFinish} layout="vertical">
         <Form.Item
           label="Name"
