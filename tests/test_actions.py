@@ -637,6 +637,39 @@ def test_deploy_preset_guest_rejects_missing_base_image(tmp_path, db_session):
     assert db_session.get(GuestRecord, "web1") is None
 
 
+def test_deploy_preset_guest_translates_cloud_init_error(tmp_path, db_session, monkeypatch):
+    # A bare CloudInitError (e.g. mkisofs missing from PATH — the real
+    # production bug this regression-tests) must surface as a
+    # VmActionError, not escape uncaught past the API layer's
+    # `except actions.VmActionError` handling as a raw 500.
+    def fail(dest_path, **kwargs):
+        raise actions.cloud_init.CloudInitError("mkisofs not found — install the cdrtools package")
+
+    monkeypatch.setattr(actions.cloud_init, "build_seed_iso", fail)
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x")
+
+    with pytest.raises(actions.VmActionError, match="mkisofs not found"):
+        actions.deploy_preset_guest(
+            db_session,
+            tmp_path,
+            "web1",
+            base_image_path=base_image,
+            cpu="2",
+            memory="1G",
+            disk_size="1M",
+            switch=None,
+            graphics=False,
+            graphics_res=None,
+            hostname="web1",
+            ssh_authorized_key="ssh-ed25519 AAAA",
+            packages=[],
+            runcmd=[],
+        )
+    assert db_session.get(GuestRecord, "web1") is None
+    assert not (tmp_path / "web1").exists()
+
+
 def test_deploy_preset_guest_rejects_disk_size_smaller_than_base_image(tmp_path, db_session):
     base_image = tmp_path / "ubuntu-24.04.raw"
     base_image.write_bytes(b"x" * (2 * 1024 * 1024))

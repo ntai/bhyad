@@ -257,13 +257,16 @@ def deploy_preset_guest(
             raise VmActionError("deploy", name, f"failed to resize disk image: {result.stderr.strip()}")
 
         seed_path = guest_dir / "seed.iso"
-        cloud_init.build_seed_iso(
-            seed_path,
-            hostname=hostname,
-            ssh_authorized_key=ssh_authorized_key,
-            packages=packages,
-            runcmd=runcmd,
-        )
+        try:
+            cloud_init.build_seed_iso(
+                seed_path,
+                hostname=hostname,
+                ssh_authorized_key=ssh_authorized_key,
+                packages=packages,
+                runcmd=runcmd,
+            )
+        except cloud_init.CloudInitError as exc:
+            raise VmActionError("deploy", name, str(exc)) from exc
 
         disk_rows = [
             GuestDisk(guest_name=name, disk_index=0, type="virtio-blk", dev="file", name="disk0.img"),
