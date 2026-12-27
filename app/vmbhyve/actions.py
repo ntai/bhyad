@@ -465,29 +465,93 @@ def attach_physical_disk(session: Session, name: str, *, device_path: str) -> st
     return f"disk{index}"
 
 
-def attach_existing_disk(session: Session, name: str, *, disk_path: str) -> str:
-    """Attach an existing virtio-blk disk image file as the next disk{N}
-    — the same dev="custom" shape attach_physical_disk uses for a raw
-    device, just for a regular file instead (e.g. one left over from a
-    prior detach_disk, or copy_disk's destination). Takes effect on the
-    next start. A plain detach_disk leaves the file alone regardless, same
-    as any other disk — detach_disk's delete_file=True *can* delete it
-    too, though, since it really is a regular file bhyad can tell is safe
-    to remove (unlike an ISO or a raw passthrough device) — the caller
-    explicitly chose to attach it, so deleting it later is just as
-    deliberate a choice."""
+def attach_existing_disk(session: Session, name: str, *, disk_path: str, is_cdrom: bool = False) -> str:
+    """Attach an existing disk image file as the next disk{N} — a regular
+    virtio-blk disk by default (e.g. one left over from a prior
+    detach_disk, or copy_disk's destination), or an ahci-cd CD-ROM if
+    is_cdrom (e.g. re-attaching a cloud-init seed ISO or any other ISO
+    by hand, without needing the dedicated reattach_seed_iso action).
+    Takes effect on the next start.
+
+    If disk_path resolves to somewhere *inside* this guest's own
+    directory, it's stored as dev="file" with just the relative filename
+    — the same relocatable convention disk0 itself uses (see
+    _allocate_disk_file) — rather than baking in an absolute path that
+    would silently break if the guest's datastore_path ever moved.
+    Anything outside guest_dir is stored as dev="custom" with the
+    absolute path, same as attach_physical_disk's raw-device case.
+
+    A plain detach_disk leaves the file alone regardless of dev/type.
+    delete_file=True *can* additionally delete a dev="file"/dev="custom"
+    regular file (the caller explicitly chose to attach it, so deleting
+    it later is just as deliberate a choice) but never an is_cdrom=True
+    attachment — same "never delete an ahci-cd's file" rule an actual
+    installer ISO attach already gets (see detach_disk)."""
     if not is_valid_name(name):
         raise VmActionError("attach-disk", name, "invalid guest name")
-    if not Path(disk_path).is_file():
+    path = Path(disk_path)
+    if not path.is_file():
         raise VmActionError("attach-disk", name, f"{disk_path!r} does not exist")
 
     row = storage_guests.get_guest(session, name)
     if row is None:
         raise VmActionError("attach-disk", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
 
+    try:
+        relative_path = path.resolve().relative_to(guest_dir.resolve())
+    except ValueError:
+        relative_path = None
+
+    disk_type = "ahci-cd" if is_cdrom else "virtio-blk"
     disks = storage_guests.list_disks(session, name)
     index = len(disks)
-    session.add(GuestDisk(guest_name=name, disk_index=index, type="virtio-blk", dev="custom", name=disk_path))
+    if relative_path is not None:
+        session.add(
+            GuestDisk(guest_name=name, disk_index=index, type=disk_type, dev="file", name=str(relative_path))
+        )
+    else:
+        session.add(
+            GuestDisk(guest_name=name, disk_index=index, type=disk_type, dev="custom", name=disk_path)
+        )
+    session.commit()
+    return f"disk{index}"
+
+
+def reattach_seed_iso(session: Session, name: str) -> str:
+    """Re-attaches deploy_preset_guest's cloud-init seed ISO as the next
+    disk{N} (ahci-cd/file, matching exactly how it was originally
+    attached) — recovers a guest whose seed.iso got detached via the
+    generic disk-detach flow (which has no way to know this one's
+    special) before cloud-init ever got a chance to read it, leaving the
+    guest's SSH key/hostname/etc. never applied. attach_existing_disk
+    can't be reused for this: it always attaches as virtio-blk/custom,
+    the wrong device shape for a CD-ROM.
+
+    Only works if <guest_dir>/seed.iso still exists as a file — if it's
+    been deleted outright (not just detached), there's nothing to
+    re-attach; regenerating one from scratch isn't supported, since the
+    hostname/SSH key/packages/runcmd that built it in the first place
+    were never persisted anywhere past the original deploy."""
+    if not is_valid_name(name):
+        raise VmActionError("reattach-seed", name, "invalid guest name")
+
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError("reattach-seed", name, "guest not found")
+
+    seed_path = Path(row.datastore_path) / name / "seed.iso"
+    if not seed_path.is_file():
+        raise VmActionError(
+            "reattach-seed", name, "seed.iso not found — it was deleted, not just detached, so it can't be recovered"
+        )
+
+    disks = storage_guests.list_disks(session, name)
+    if any(d.name == "seed.iso" for d in disks):
+        raise VmActionError("reattach-seed", name, "seed.iso is already attached")
+
+    index = len(disks)
+    session.add(GuestDisk(guest_name=name, disk_index=index, type="ahci-cd", dev="file", name="seed.iso"))
     session.commit()
     return f"disk{index}"
 

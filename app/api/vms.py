@@ -204,7 +204,23 @@ def attach_existing_disk(
 ) -> VmDetail:
     _require_guest(session, name)
     try:
-        actions.attach_existing_disk(session, name, disk_path=payload.path)
+        actions.attach_existing_disk(session, name, disk_path=payload.path, is_cdrom=payload.is_cdrom)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    guest = load_guest(session, name)
+    assert guest is not None
+    return _detail(session, guest)
+
+
+@router.post("/{name}/disks/reattach-seed-iso", status_code=201, response_model=VmDetail)
+def reattach_seed_iso(
+    name: str,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> VmDetail:
+    _require_guest(session, name)
+    try:
+        actions.reattach_seed_iso(session, name)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(session, name)

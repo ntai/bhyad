@@ -92,6 +92,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vms/{name}/disks/reattach-seed-iso": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reattach Seed Iso */
+        post: operations["reattach_seed_iso_api_vms__name__disks_reattach_seed_iso_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vms/{name}/cdrom": {
         parameters: {
             query?: never;
@@ -526,6 +543,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/presets/{preset_id}/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Purge Preset Image */
+        delete: operations["purge_preset_image_api_presets__preset_id__cache_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/presets/{preset_id}/deploy": {
         parameters: {
             query?: never;
@@ -913,6 +947,8 @@ export interface components {
             os_family: string;
             /** Cached */
             cached: boolean;
+            /** Size Bytes */
+            size_bytes?: number | null;
             /** Packages */
             packages: string[];
             /** Runcmd */
@@ -968,6 +1004,11 @@ export interface components {
         DiskAttachExisting: {
             /** Path */
             path: string;
+            /**
+             * Is Cdrom
+             * @default false
+             */
+            is_cdrom: boolean;
         };
         /** DiskCopyJobOut */
         DiskCopyJobOut: {
@@ -1660,6 +1701,37 @@ export interface operations {
                 "application/json": components["schemas"]["DiskAttachExisting"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VmDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reattach_seed_iso_api_vms__name__disks_reattach_seed_iso_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             201: {
@@ -2406,6 +2478,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloudImageDownloadJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    purge_preset_image_api_presets__preset_id__cache_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudImagePresetOut"];
                 };
             };
             /** @description Validation Error */

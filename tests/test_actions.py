@@ -786,6 +786,39 @@ def test_deploy_preset_guest_rejects_existing_name(tmp_path, db_session):
         )
 
 
+def test_reattach_seed_iso_adds_ahci_cd_disk(guest, db_session):
+    datastore_path, guest_dir = guest
+    (guest_dir / "seed.iso").write_bytes(b"fake-iso")
+
+    disk_name = actions.reattach_seed_iso(db_session, "web1")
+
+    assert disk_name == "disk0"
+    disks = storage_guests.list_disks(db_session, "web1")
+    assert len(disks) == 1
+    assert disks[0].type == "ahci-cd"
+    assert disks[0].dev == "file"
+    assert disks[0].name == "seed.iso"
+
+
+def test_reattach_seed_iso_rejects_missing_file(guest, db_session):
+    with pytest.raises(actions.VmActionError, match="seed.iso not found"):
+        actions.reattach_seed_iso(db_session, "web1")
+
+
+def test_reattach_seed_iso_rejects_already_attached(guest, db_session):
+    datastore_path, guest_dir = guest
+    (guest_dir / "seed.iso").write_bytes(b"fake-iso")
+    actions.reattach_seed_iso(db_session, "web1")
+
+    with pytest.raises(actions.VmActionError, match="already attached"):
+        actions.reattach_seed_iso(db_session, "web1")
+
+
+def test_reattach_seed_iso_rejects_missing_guest(db_session):
+    with pytest.raises(actions.VmActionError, match="guest not found"):
+        actions.reattach_seed_iso(db_session, "ghost")
+
+
 def test_create_guest_uses_custom_graphics_resolution(tmp_path, db_session):
     actions.create_guest(
         db_session,
@@ -1515,6 +1548,42 @@ def test_attach_existing_disk_appends_next_index(guest, db_session, tmp_path):
     assert disks[0].type == "virtio-blk"
     assert disks[0].dev == "custom"
     assert disks[0].name == str(disk_image)
+
+
+def test_attach_existing_disk_inside_guest_dir_uses_relative_file_dev(guest, db_session):
+    datastore_path, guest_dir = guest
+    seed_path = guest_dir / "seed.iso"
+    seed_path.write_bytes(b"fake-iso")
+
+    disk_name = actions.attach_existing_disk(db_session, "web1", disk_path=str(seed_path))
+
+    assert disk_name == "disk0"
+    disks = storage_guests.list_disks(db_session, "web1")
+    assert disks[0].dev == "file"
+    assert disks[0].name == "seed.iso"
+
+
+def test_attach_existing_disk_is_cdrom_sets_ahci_cd_type(guest, db_session):
+    datastore_path, guest_dir = guest
+    seed_path = guest_dir / "seed.iso"
+    seed_path.write_bytes(b"fake-iso")
+
+    actions.attach_existing_disk(db_session, "web1", disk_path=str(seed_path), is_cdrom=True)
+
+    disks = storage_guests.list_disks(db_session, "web1")
+    assert disks[0].type == "ahci-cd"
+    assert disks[0].dev == "file"
+
+
+def test_attach_existing_disk_is_cdrom_protects_file_from_delete(guest, db_session):
+    datastore_path, guest_dir = guest
+    seed_path = guest_dir / "seed.iso"
+    seed_path.write_bytes(b"fake-iso")
+    actions.attach_existing_disk(db_session, "web1", disk_path=str(seed_path), is_cdrom=True)
+
+    actions.detach_disk(db_session, "web1", index=0, delete_file=True)
+
+    assert seed_path.exists()
 
 
 def test_attach_existing_disk_rejects_missing_file(guest, db_session):

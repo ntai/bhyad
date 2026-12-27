@@ -30,6 +30,7 @@ def _preset_out(settings, p) -> CloudImagePresetOut:
         label=p.label,
         os_family=p.os_family,
         cached=cloud_images.is_cached(settings, p.id),
+        size_bytes=cloud_images.cached_size(settings, p.id),
         packages=p.packages,
         runcmd=p.runcmd,
         description=p.description,
@@ -86,6 +87,20 @@ def get_download_job(
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     return CloudImageDownloadJobOut.from_job(job)
+
+
+@router.delete("/{preset_id}/cache", response_model=CloudImagePresetOut)
+def purge_preset_image(
+    preset_id: str,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> CloudImagePresetOut:
+    settings, preset = _find_preset_or_404(preset_id)
+    try:
+        cloud_images.purge(session, settings, preset_id)
+    except cloud_images.CloudImageError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _preset_out(settings, preset)
 
 
 @router.post("/{preset_id}/deploy", status_code=201, response_model=VmSummary)

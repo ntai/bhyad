@@ -163,6 +163,7 @@ class DiskAttach(BaseModel):
 
 class DiskAttachExisting(BaseModel):
     path: str
+    is_cdrom: bool = False
 
 
 class NetworkCreate(BaseModel):
@@ -246,6 +247,7 @@ class CloudImagePresetOut(BaseModel):
     label: str
     os_family: str
     cached: bool
+    size_bytes: int | None = None
     packages: list[str]
     runcmd: list[str]
     description: str

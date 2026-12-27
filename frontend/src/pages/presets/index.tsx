@@ -1,14 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { List } from "@refinedev/antd";
 import { useGo, useList } from "@refinedev/core";
 import {
   Alert,
   AutoComplete,
   Button,
-  Card,
   Form,
   Input,
   Modal,
+  Popconfirm,
   Progress,
   Select,
   Space,
@@ -17,7 +17,13 @@ import {
   TreeSelect,
   Typography,
 } from "antd";
-import { CloudDownloadOutlined, RocketOutlined, SyncOutlined } from "@ant-design/icons";
+import {
+  CloudDownloadOutlined,
+  DeleteOutlined,
+  RocketOutlined,
+  SearchOutlined,
+  SyncOutlined,
+} from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { usePresets, usePresetDownloadJobs, usePresetMutations } from "../../providers/presets";
 import { useHostInfo } from "../../providers/host";
@@ -29,6 +35,7 @@ import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type PresetDeployRequest = components["schemas"]["PresetDeployRequest"];
 type VmSummary = components["schemas"]["VmSummary"];
+type CloudImagePresetOut = components["schemas"]["CloudImagePresetOut"];
 
 type DeployFormValues = {
   name: string;
@@ -46,7 +53,8 @@ export function PresetsPage() {
   const go = useGo();
   const { data: presets } = usePresets();
   const { data: jobs } = usePresetDownloadJobs();
-  const { startDownload, deploy, sync } = usePresetMutations();
+  const { startDownload, deploy, sync, purge } = usePresetMutations();
+  const [searchText, setSearchText] = useState("");
   const { data: host } = useHostInfo();
   const { data: switchList } = useSwitches();
   const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
@@ -68,6 +76,14 @@ export function PresetsPage() {
 
   const jobForPreset = (presetId: string) =>
     jobs?.find((j) => j.preset_id === presetId && (j.status === "pending" || j.status === "downloading" || j.status === "converting"));
+
+  const filteredPresets = useMemo(() => {
+    const needle = searchText.trim().toLowerCase();
+    if (!needle) return presets ?? [];
+    return (presets ?? []).filter((p) =>
+      [p.label, p.os_family, p.description].some((field) => field?.toLowerCase().includes(needle)),
+    );
+  }, [presets, searchText]);
 
   const closeModal = () => {
     setDeployPresetId(undefined);
@@ -126,23 +142,51 @@ export function PresetsPage() {
         with no interactive install step. "Sync now" pulls the latest templates from the
         configured git repo, if one's set up.
       </Typography.Paragraph>
-      <Space size="large" wrap>
-        {(presets ?? []).map((preset) => {
-          const activeJob = jobForPreset(preset.id);
-          return (
-            <Card key={preset.id} title={preset.label} style={{ width: 280 }}>
-              <Space direction="vertical" style={{ width: "100%" }}>
-                <Tag>{preset.os_family}</Tag>
-                {preset.description && (
-                  <Typography.Paragraph type="secondary" ellipsis={{ rows: 3, tooltip: preset.description }}>
-                    {preset.description}
-                  </Typography.Paragraph>
-                )}
+      <Input
+        allowClear
+        placeholder="Search templates by name, OS, or description"
+        prefix={<SearchOutlined />}
+        value={searchText}
+        onChange={(e) => setSearchText(e.target.value)}
+        style={{ maxWidth: 420, marginBottom: 16 }}
+      />
+      <Table
+        dataSource={filteredPresets}
+        rowKey="id"
+        pagination={{ pageSize: 20, hideOnSinglePage: true }}
+        size="middle"
+      >
+        <Table.Column dataIndex="label" title="Template" sorter={(a: CloudImagePresetOut, b: CloudImagePresetOut) => a.label.localeCompare(b.label)} />
+        <Table.Column dataIndex="os_family" title="OS" render={(os_family: string) => <Tag>{os_family}</Tag>} />
+        <Table.Column
+          dataIndex="description"
+          title="Description"
+          ellipsis
+          render={(description: string) => description || <Typography.Text type="secondary">—</Typography.Text>}
+        />
+        <Table.Column
+          title="Image"
+          render={(_, preset: CloudImagePresetOut) =>
+            preset.cached ? (
+              <Space size="small">
+                <Tag color="green">Cached</Tag>
+                <Typography.Text type="secondary">{formatBytes(preset.size_bytes ?? 0)}</Typography.Text>
+              </Space>
+            ) : (
+              <Tag>Not downloaded</Tag>
+            )
+          }
+        />
+        <Table.Column
+          title="Actions"
+          render={(_, preset: CloudImagePresetOut) => {
+            const activeJob = jobForPreset(preset.id);
+            return (
+              <Space>
                 {preset.cached ? (
                   <Button
                     type="primary"
                     icon={<RocketOutlined />}
-                    block
                     onClick={() => setDeployPresetId(preset.id)}
                   >
                     Deploy
@@ -150,18 +194,30 @@ export function PresetsPage() {
                 ) : (
                   <Button
                     icon={<CloudDownloadOutlined />}
-                    block
                     loading={!!activeJob || startDownload.isPending}
                     onClick={() => startDownload.mutate(preset.id)}
                   >
                     {activeJob ? `${activeJob.status}…` : "Download"}
                   </Button>
                 )}
+                {preset.cached && (
+                  <Popconfirm
+                    title="Delete the cached image?"
+                    description="Frees disk space. Existing VMs are unaffected — only re-downloading lets you deploy this template again."
+                    onConfirm={() => purge.mutate(preset.id)}
+                    okText="Delete"
+                    okButtonProps={{ danger: true }}
+                  >
+                    <Button icon={<DeleteOutlined />} loading={purge.isPending} danger>
+                      Purge
+                    </Button>
+                  </Popconfirm>
+                )}
               </Space>
-            </Card>
-          );
-        })}
-      </Space>
+            );
+          }}
+        />
+      </Table>
 
       {(jobs?.length ?? 0) > 0 && (
         <>

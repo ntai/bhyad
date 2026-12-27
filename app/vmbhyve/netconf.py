@@ -125,18 +125,26 @@ def _read_arp_table() -> dict[str, str]:
 
 
 def locate_ip_by_mac(switch_name: str, mac: str) -> str | None:
-    """Best-effort MAC->IP lookup for a guest's network interface: finds
-    the switch's bridge and its physical uplink member, derives that
-    uplink's own IPv4 subnet, pings every host in it (see _ping_sweep),
-    then checks the host's ARP table for the guest's MAC. This is the
-    only MAC->IP lookup bhyad can do without knowing anything about
-    whatever's actually handing out DHCP leases on the LAN (a separate
-    router in the common case, invisible to this host).
+    """Best-effort MAC->IP lookup for a guest's network interface. Checks
+    the host's *existing* ARP table first — cheap, instant, no traffic —
+    since the entry is often already there (the host already talked to
+    this guest recently, or another ARP-populating lookup already ran);
+    only falls back to the ping-sweep-then-recheck (see _ping_sweep) if
+    that first check misses. This is the only MAC->IP lookup bhyad can
+    do without knowing anything about whatever's actually handing out
+    DHCP leases on the LAN (a separate router in the common case,
+    invisible to this host).
 
-    Returns None if the switch has no physical uplink (an isolated
-    switch — nothing to sweep), the uplink's subnet is too large to
-    safely sweep, or the MAC just doesn't turn up (guest not up,
-    firewalled against ping, IPv6-only, ...)."""
+    Returns None if the MAC isn't already in the ARP table AND the
+    switch has no physical uplink (an isolated switch — nothing to
+    sweep), the uplink's subnet is too large to safely sweep, or the MAC
+    just doesn't turn up after sweeping (guest not up, firewalled
+    against ping, IPv6-only, ...)."""
+    mac = mac.lower()
+    existing = _read_arp_table().get(mac)
+    if existing is not None:
+        return existing
+
     bridge = switch_interface(switch_name)
     uplink = _uplink_interface(bridge)
     if uplink is None:
@@ -145,4 +153,4 @@ def locate_ip_by_mac(switch_name: str, mac: str) -> str | None:
     if subnet is None or subnet.num_addresses > _MAX_SWEEP_ADDRESSES:
         return None
     _ping_sweep(subnet)
-    return _read_arp_table().get(mac.lower())
+    return _read_arp_table().get(mac)

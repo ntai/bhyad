@@ -568,6 +568,23 @@ def test_attach_existing_disk(datastore, tmp_path_factory):
     assert resp.json()["config"]["disk0_name"] == str(disk_image)
 
 
+def test_attach_existing_disk_is_cdrom_inside_guest_dir(datastore):
+    seed_path = datastore / "web1" / "seed.iso"
+    seed_path.write_bytes(b"fake-iso")
+    token = make_token(["vm-operator"])
+
+    resp = client.post(
+        "/api/vms/web1/disks/existing",
+        json={"path": str(seed_path), "is_cdrom": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_type"] == "ahci-cd"
+    assert resp.json()["config"]["disk0_dev"] == "file"
+    assert resp.json()["config"]["disk0_name"] == "seed.iso"
+
+
 def test_attach_existing_disk_rejects_missing_file(datastore):
     token = make_token(["vm-operator"])
     resp = client.post(
@@ -576,6 +593,43 @@ def test_attach_existing_disk_rejects_missing_file(datastore):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 409
+
+
+def test_reattach_seed_iso_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/vms/web1/disks/reattach-seed-iso", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
+
+
+def test_reattach_seed_iso(datastore):
+    (datastore / "web1" / "seed.iso").write_bytes(b"fake-iso")
+    token = make_token(["vm-operator"])
+
+    resp = client.post(
+        "/api/vms/web1/disks/reattach-seed-iso", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert resp.status_code == 201
+    assert resp.json()["config"]["disk0_type"] == "ahci-cd"
+    assert resp.json()["config"]["disk0_name"] == "seed.iso"
+
+
+def test_reattach_seed_iso_rejects_missing_file(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/disks/reattach-seed-iso", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
+
+
+def test_reattach_seed_iso_not_found_vm(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/missing/disks/reattach-seed-iso", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
 
 
 def test_attach_cdrom_requires_operator_role(datastore):

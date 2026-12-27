@@ -63,6 +63,7 @@ def test_api_list_presets_shows_cached_state(preset_settings):
         "label": "Ubuntu 24.04 LTS",
         "os_family": "ubuntu",
         "cached": False,
+        "size_bytes": None,
         "packages": [],
         "runcmd": [],
         "description": "",
@@ -73,7 +74,9 @@ def test_api_list_presets_shows_cached_state(preset_settings):
     raw.write_bytes(b"x")
 
     resp = client.get("/api/presets", headers={"Authorization": f"Bearer {token}"})
-    assert _find(resp.json(), "ubuntu-24.04")["cached"] is True
+    cached_entry = _find(resp.json(), "ubuntu-24.04")
+    assert cached_entry["cached"] is True
+    assert cached_entry["size_bytes"] == 1
 
 
 def test_api_download_job_lifecycle(preset_settings, monkeypatch):
@@ -117,6 +120,50 @@ def test_api_download_rejects_unknown_preset(preset_settings):
         "/api/presets/nonexistent/download", headers={"Authorization": f"Bearer {token}"}
     )
     assert resp.status_code == 404
+
+
+def test_api_purge_removes_cached_image(preset_settings):
+    raw = cloud_images.raw_path(preset_settings, "ubuntu-24.04")
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(b"x")
+    token = make_token(["vm-operator"])
+
+    resp = client.delete(
+        "/api/presets/ubuntu-24.04/cache", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["cached"] is False
+    assert body["size_bytes"] is None
+    assert not raw.exists()
+
+
+def test_api_purge_rejects_when_not_cached(preset_settings):
+    token = make_token(["vm-operator"])
+    resp = client.delete(
+        "/api/presets/ubuntu-24.04/cache", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
+
+
+def test_api_purge_rejects_unknown_preset(preset_settings):
+    token = make_token(["vm-operator"])
+    resp = client.delete(
+        "/api/presets/nonexistent/cache", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
+
+
+def test_api_purge_requires_operator(preset_settings):
+    raw = cloud_images.raw_path(preset_settings, "ubuntu-24.04")
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(b"x")
+    token = make_token(["vm-viewer"])
+
+    resp = client.delete(
+        "/api/presets/ubuntu-24.04/cache", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
 
 
 def _fake_deploy(session, datastore_path, name, **kwargs):

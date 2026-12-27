@@ -60,6 +60,7 @@ export function VmEditPage() {
     addDisk,
     attachPhysicalDisk,
     attachExistingDisk,
+    reattachSeedIso,
     attachCdrom,
     detachDisk,
     addNetwork,
@@ -92,7 +93,7 @@ export function VmEditPage() {
   const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [existingDiskModalOpen, setExistingDiskModalOpen] = useState(false);
-  const [existingDiskForm] = Form.useForm<{ path: string }>();
+  const [existingDiskForm] = Form.useForm<{ path: string; is_cdrom?: boolean }>();
   const [isoModalOpen, setIsoModalOpen] = useState(false);
   const [isoForm] = Form.useForm<{ iso_path: string; boot_first: boolean }>();
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
@@ -250,6 +251,15 @@ export function VmEditPage() {
             <Button size="small" onClick={() => setIsoModalOpen(true)}>
               Attach ISO
             </Button>
+            {!disks.some((d) => d.name === "seed.iso") && (
+              <Button
+                size="small"
+                loading={reattachSeedIso.isPending}
+                onClick={() => reattachSeedIso.mutate(vm.name)}
+              >
+                Re-attach seed ISO
+              </Button>
+            )}
           </>
         )}
       </Space>
@@ -502,10 +512,10 @@ export function VmEditPage() {
         okText="Attach"
         okButtonProps={{ loading: attachExistingDisk.isPending }}
         onOk={async () => {
-          const { path } = await existingDiskForm.validateFields();
+          const { path, is_cdrom } = await existingDiskForm.validateFields();
           if (!vm) return;
           attachExistingDisk.mutate(
-            { name: vm.name, path },
+            { name: vm.name, path, isCdrom: is_cdrom },
             {
               onSuccess: () => {
                 setExistingDiskModalOpen(false);
@@ -518,6 +528,13 @@ export function VmEditPage() {
         <Form form={existingDiskForm} layout="vertical">
           <Form.Item label="Disk image" name="path" rules={[{ required: true }]}>
             <DirectoryPicker pickFiles placeholder="Pick an existing disk image" defaultPath={vmConfigDir} />
+          </Form.Item>
+          <Form.Item
+            name="is_cdrom"
+            valuePropName="checked"
+            tooltip="E.g. re-attaching a detached cloud-init seed ISO. Protects the file from delete_file (never deleted, same as an installer ISO attach)."
+          >
+            <Checkbox>This is a CD-ROM/ISO, not a regular disk</Checkbox>
           </Form.Item>
         </Form>
         <Typography.Text type="secondary">

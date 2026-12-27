@@ -80,7 +80,26 @@ def test_read_arp_table_parses_and_lowercases_mac(monkeypatch):
     assert table["58:9c:fc:10:e3:32"] == "192.168.10.1"
 
 
+def test_locate_ip_by_mac_skips_sweep_when_already_in_arp_table(monkeypatch):
+    monkeypatch.setattr(netconf, "_read_arp_table", lambda: {"58:9c:fc:08:4f:c5": "192.168.10.162"})
+    sweep_calls = []
+    monkeypatch.setattr(netconf, "_ping_sweep", lambda subnet, timeout_s=1: sweep_calls.append(subnet))
+    # switch_interface/_uplink_interface should never be reached at all —
+    # the whole point is avoiding them when the ARP table already answers.
+    def fail(*a, **k):
+        raise AssertionError("should not be called when already in the ARP table")
+
+    monkeypatch.setattr(netconf, "switch_interface", fail)
+    monkeypatch.setattr(netconf, "_uplink_interface", fail)
+
+    ip = netconf.locate_ip_by_mac("public", "58:9C:FC:08:4F:C5")
+
+    assert ip == "192.168.10.162"
+    assert sweep_calls == []
+
+
 def test_locate_ip_by_mac_returns_none_without_uplink(monkeypatch):
+    monkeypatch.setattr(netconf, "_read_arp_table", lambda: {})
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-isolated")
     monkeypatch.setattr(netconf, "_uplink_interface", lambda bridge: None)
 
@@ -88,6 +107,7 @@ def test_locate_ip_by_mac_returns_none_without_uplink(monkeypatch):
 
 
 def test_locate_ip_by_mac_returns_none_when_subnet_too_large(monkeypatch):
+    monkeypatch.setattr(netconf, "_read_arp_table", lambda: {})
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
     monkeypatch.setattr(netconf, "_uplink_interface", lambda bridge: "em0")
     monkeypatch.setattr(netconf, "_interface_ipv4_network", lambda iface: ipaddress.ip_network("10.0.0.0/8"))
@@ -95,7 +115,7 @@ def test_locate_ip_by_mac_returns_none_when_subnet_too_large(monkeypatch):
     assert netconf.locate_ip_by_mac("public", "58:9c:fc:08:4f:c5") is None
 
 
-def test_locate_ip_by_mac_sweeps_then_reads_arp_table(monkeypatch):
+def test_locate_ip_by_mac_sweeps_when_not_already_in_arp_table(monkeypatch):
     monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
     monkeypatch.setattr(netconf, "_uplink_interface", lambda bridge: "em0")
     monkeypatch.setattr(
@@ -103,7 +123,9 @@ def test_locate_ip_by_mac_sweeps_then_reads_arp_table(monkeypatch):
     )
     sweep_calls = []
     monkeypatch.setattr(netconf, "_ping_sweep", lambda subnet, timeout_s=1: sweep_calls.append(subnet))
-    monkeypatch.setattr(netconf, "_read_arp_table", lambda: {"58:9c:fc:08:4f:c5": "192.168.10.162"})
+    # Empty on the pre-sweep check, populated on the post-sweep recheck.
+    arp_tables = iter([{}, {"58:9c:fc:08:4f:c5": "192.168.10.162"}])
+    monkeypatch.setattr(netconf, "_read_arp_table", lambda: next(arp_tables))
 
     ip = netconf.locate_ip_by_mac("public", "58:9C:FC:08:4F:C5")
 

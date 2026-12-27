@@ -57,6 +57,30 @@ def is_cached(settings: Settings, preset_id: str) -> bool:
     return raw_path(settings, preset_id).is_file()
 
 
+def cached_size(settings: Settings, preset_id: str) -> int | None:
+    path = raw_path(settings, preset_id)
+    return path.stat().st_size if path.is_file() else None
+
+
+def purge(session: Session, settings: Settings, preset_id: str) -> None:
+    """Deletes the cached raw image so disk space can be reclaimed. Safe
+    regardless of how many VMs were already deployed from it — deploy
+    copies the base image into each guest's own disk file (see
+    actions.deploy_preset_guest) rather than referencing it, so existing
+    VMs are untouched. Only blocked while a download/convert for this
+    preset is actively running, to avoid deleting out from under it."""
+    if not is_cached(settings, preset_id):
+        raise CloudImageError(f"{preset_id!r} isn't downloaded")
+    active = any(
+        job.payload.get("preset_id") == preset_id
+        and job.status in ("pending", "downloading", "converting")
+        for job in jobs_storage.list_jobs(session, _KIND)
+    )
+    if active:
+        raise CloudImageError(f"a download for {preset_id!r} is already in progress")
+    raw_path(settings, preset_id).unlink()
+
+
 @dataclass(frozen=True)
 class DownloadJobView:
     id: str

@@ -48,6 +48,56 @@ def test_is_cached_true_once_raw_image_exists(settings):
     assert cloud_images.is_cached(settings, "ubuntu-24.04") is True
 
 
+def test_cached_size_none_when_not_cached(settings):
+    assert cloud_images.cached_size(settings, "ubuntu-24.04") is None
+
+
+def test_cached_size_matches_file_size_once_cached(settings):
+    path = cloud_images.raw_path(settings, "ubuntu-24.04")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"12345")
+
+    assert cloud_images.cached_size(settings, "ubuntu-24.04") == 5
+
+
+def test_purge_rejects_when_not_cached(session, settings):
+    with pytest.raises(cloud_images.CloudImageError, match="isn't downloaded"):
+        cloud_images.purge(session, settings, "ubuntu-24.04")
+
+
+def test_purge_removes_cached_image(session, settings):
+    path = cloud_images.raw_path(settings, "ubuntu-24.04")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
+
+    cloud_images.purge(session, settings, "ubuntu-24.04")
+
+    assert not path.exists()
+    assert cloud_images.is_cached(settings, "ubuntu-24.04") is False
+
+
+def test_purge_rejects_while_download_in_progress(session, settings):
+    # Simulates the narrow window inside run_download_job where the raw
+    # image has just been renamed into place but the job row hasn't been
+    # flipped to "done" yet (see jobs.run_stream_to_file_job) — purge
+    # should still refuse rather than race a conversion that might still
+    # be touching the file.
+    path = cloud_images.raw_path(settings, "ubuntu-24.04")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"x")
+
+    from app.storage import jobs as jobs_storage
+
+    job = jobs_storage.create_job(
+        session, cloud_images._KIND, {"preset_id": "ubuntu-24.04"}
+    )
+    job.status = "converting"
+    session.commit()
+
+    with pytest.raises(cloud_images.CloudImageError, match="in progress"):
+        cloud_images.purge(session, settings, "ubuntu-24.04")
+
+
 def test_create_download_job_rejects_unknown_preset(session, settings):
     with pytest.raises(cloud_images.CloudImageError, match="unknown preset"):
         cloud_images.create_download_job(session, settings, "nonexistent")

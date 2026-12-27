@@ -79,5 +79,22 @@ export function usePresetMutations() {
     onError,
   });
 
-  return { startDownload, deploy, sync };
+  const purge = useMutation({
+    mutationFn: async (presetId: string) =>
+      unwrap(
+        await apiClient.DELETE("/api/presets/{preset_id}/cache", {
+          params: { path: { preset_id: presetId } },
+        }),
+      ),
+    // Patch just the one entry rather than refetching the whole catalog.
+    onSuccess: (updated) =>
+      qc.setQueryData(
+        ["presets"],
+        (old: Array<{ id: string }> | undefined) =>
+          old?.map((p) => (p.id === updated.id ? updated : p)),
+      ),
+    onError,
+  });
+
+  return { startDownload, deploy, sync, purge };
 }

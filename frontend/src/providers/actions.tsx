@@ -126,16 +126,44 @@ export function useVmAction() {
   });
 
   const attachExistingDisk = useMutation({
-    mutationFn: async ({ name, path }: { name: string; path: string }) =>
+    mutationFn: async ({
+      name,
+      path,
+      isCdrom,
+    }: {
+      name: string;
+      path: string;
+      isCdrom?: boolean;
+    }) =>
       unwrap(
         await apiClient.POST("/api/vms/{name}/disks/existing", {
           params: { path: { name } },
-          body: { path },
+          body: { path, is_cdrom: isCdrom ?? false },
         }),
       ),
     onSuccess: (_data, { name }) => {
       invalidateVm(name);
       message.success("Disk attached");
+    },
+    onError,
+  });
+
+  // Recovers a guest whose seed.iso (the cloud-init datasource a preset
+  // deploy generates) got detached via the generic disk-detach flow
+  // before cloud-init ever read it — see actions.reattach_seed_iso. Only
+  // works if the file itself is still sitting in the guest's directory;
+  // the 409 for "it was deleted, not just detached" surfaces via onError
+  // same as any other rejection here.
+  const reattachSeedIso = useMutation({
+    mutationFn: async (name: string) =>
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/disks/reattach-seed-iso", {
+          params: { path: { name } },
+        }),
+      ),
+    onSuccess: (_data, name) => {
+      invalidateVm(name);
+      message.success("Seed ISO re-attached — restart the VM for it to take effect");
     },
     onError,
   });
@@ -240,6 +268,7 @@ export function useVmAction() {
     addDisk,
     attachPhysicalDisk,
     attachExistingDisk,
+    reattachSeedIso,
     attachCdrom,
     detachDisk,
     addNetwork,
