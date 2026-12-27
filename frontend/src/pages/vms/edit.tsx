@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Edit, ListButton, RefreshButton, useForm } from "@refinedev/antd";
 import { useGo, useList, type HttpError } from "@refinedev/core";
 import {
@@ -14,9 +14,11 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   TreeSelect,
   Typography,
+  type FormInstance,
 } from "antd";
 import {
   CopyOutlined,
@@ -44,6 +46,40 @@ import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
 type VmSummary = components["schemas"]["VmSummary"];
+
+// Every disk/ISO attach tab below is the same shape — a Form plus its
+// own submit button and some explanatory text — so each tab owns its
+// own submission rather than a single Modal-level OK button having to
+// know which of several forms is currently active.
+function ModalActionForm<Values extends Record<string, unknown>>({
+  form,
+  initialValues,
+  onFinish,
+  submitting,
+  submitText,
+  footer,
+  children,
+}: {
+  form: FormInstance<Values>;
+  initialValues?: Partial<Values>;
+  onFinish: (values: Values) => void;
+  submitting: boolean;
+  submitText: string;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Form<Values> form={form} layout="vertical" initialValues={initialValues} onFinish={onFinish}>
+      {children}
+      <Form.Item style={{ marginBottom: footer ? 12 : 0 }}>
+        <Button type="primary" htmlType="submit" loading={submitting}>
+          {submitText}
+        </Button>
+      </Form.Item>
+      {footer}
+    </Form>
+  );
+}
 
 export function VmEditPage() {
   const { formProps, saveButtonProps, query } = useForm<VmDetail, HttpError, VmUpdate>({
@@ -88,11 +124,9 @@ export function VmEditPage() {
     })),
   }));
 
-  const [diskModalOpen, setDiskModalOpen] = useState(false);
+  const [addDiskModalOpen, setAddDiskModalOpen] = useState(false);
   const [diskForm] = Form.useForm<{ size: string; diskPath?: string }>();
-  const [physicalDiskModalOpen, setPhysicalDiskModalOpen] = useState(false);
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
-  const [existingDiskModalOpen, setExistingDiskModalOpen] = useState(false);
   const [existingDiskForm] = Form.useForm<{ path: string; is_cdrom?: boolean }>();
   const [isoModalOpen, setIsoModalOpen] = useState(false);
   const [isoForm] = Form.useForm<{ iso_path: string; boot_first: boolean }>();
@@ -104,6 +138,7 @@ export function VmEditPage() {
   const [deleteDiskIndexes, setDeleteDiskIndexes] = useState<Set<number>>(new Set());
 
   const disks = vm?.disks ?? [];
+  const seedIsoAttached = disks.some((d) => d.name === "seed.iso");
   const openDeleteModal = () => {
     // Deleting the VM deletes its disks too by default — matches what
     // destroying it used to do unconditionally for one living in its own
@@ -239,27 +274,12 @@ export function VmEditPage() {
         </Typography.Title>
         {vm && (
           <>
-            <Button size="small" icon={<PlusOutlined />} onClick={() => setDiskModalOpen(true)}>
+            <Button size="small" icon={<PlusOutlined />} onClick={() => setAddDiskModalOpen(true)}>
               Add disk
             </Button>
-            <Button size="small" onClick={() => setPhysicalDiskModalOpen(true)}>
-              Attach physical disk
-            </Button>
-            <Button size="small" onClick={() => setExistingDiskModalOpen(true)}>
-              Attach existing disk
-            </Button>
-            <Button size="small" onClick={() => setIsoModalOpen(true)}>
+            <Button size="small" icon={<PlusOutlined />} onClick={() => setIsoModalOpen(true)}>
               Attach ISO
             </Button>
-            {!disks.some((d) => d.name === "seed.iso") && (
-              <Button
-                size="small"
-                loading={reattachSeedIso.isPending}
-                onClick={() => reattachSeedIso.mutate(vm.name)}
-              >
-                Re-attach seed ISO
-              </Button>
-            )}
           </>
         )}
       </Space>
@@ -414,178 +434,246 @@ export function VmEditPage() {
       </Table>
 
       <Modal
-        title="Add a virtual disk"
-        open={diskModalOpen}
-        onCancel={() => setDiskModalOpen(false)}
-        okText="Add disk"
-        okButtonProps={{ loading: addDisk.isPending }}
-        onOk={async () => {
-          const { size, diskPath } = await diskForm.validateFields();
-          if (!vm) return;
-          let directory: string | undefined;
-          let filename: string | undefined;
-          if (diskPath) {
-            const { dir, base } = splitPath(diskPath);
-            directory = dir === vmConfigDir ? undefined : dir;
-            filename = base;
-          }
-          addDisk.mutate(
-            { name: vm.name, size, directory, filename },
-            {
-              onSuccess: () => {
-                setDiskModalOpen(false);
-                diskForm.resetFields();
-              },
-            },
-          );
-        }}
+        title="Add a disk"
+        open={addDiskModalOpen}
+        onCancel={() => setAddDiskModalOpen(false)}
+        footer={null}
+        destroyOnClose
       >
-        <Form form={diskForm} layout="vertical" initialValues={{ size: "20G" }}>
-          <Form.Item
-            label="Size"
-            name="size"
-            rules={[{ required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" }]}
-          >
-            <DiskSizeInput />
-          </Form.Item>
-          <Form.Item label="Location" name="diskPath">
-            <DirectoryPicker
-              saveFile
-              placeholder={vmConfigDir ? `auto-named in ${vmConfigDir} if left blank` : "auto-named if left blank"}
-              defaultPath={vmConfigDir}
-            />
-          </Form.Item>
-        </Form>
-        <Typography.Text type="secondary">
-          Takes effect on the next start — bhyve reads disk config at boot.
-        </Typography.Text>
+        <Tabs
+          items={[
+            {
+              key: "new",
+              label: "New disk",
+              children: (
+                <ModalActionForm
+                  form={diskForm}
+                  initialValues={{ size: "20G" }}
+                  submitting={addDisk.isPending}
+                  submitText="Add disk"
+                  footer={
+                    <Typography.Text type="secondary">
+                      Takes effect on the next start — bhyve reads disk config at boot.
+                    </Typography.Text>
+                  }
+                  onFinish={({ size, diskPath }) => {
+                    if (!vm) return;
+                    let directory: string | undefined;
+                    let filename: string | undefined;
+                    if (diskPath) {
+                      const { dir, base } = splitPath(diskPath);
+                      directory = dir === vmConfigDir ? undefined : dir;
+                      filename = base;
+                    }
+                    addDisk.mutate(
+                      { name: vm.name, size, directory, filename },
+                      {
+                        onSuccess: () => {
+                          setAddDiskModalOpen(false);
+                          diskForm.resetFields();
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Form.Item
+                    label="Size"
+                    name="size"
+                    rules={[{ required: true, pattern: /^[1-9]\d*[KMGTkmgt]$/, message: "e.g. 20G or 512M" }]}
+                  >
+                    <DiskSizeInput />
+                  </Form.Item>
+                  <Form.Item label="Location" name="diskPath">
+                    <DirectoryPicker
+                      saveFile
+                      placeholder={
+                        vmConfigDir ? `auto-named in ${vmConfigDir} if left blank` : "auto-named if left blank"
+                      }
+                      defaultPath={vmConfigDir}
+                    />
+                  </Form.Item>
+                </ModalActionForm>
+              ),
+            },
+            {
+              key: "physical",
+              label: "Physical disk",
+              children: (
+                <ModalActionForm
+                  form={physicalDiskForm}
+                  submitting={attachPhysicalDisk.isPending}
+                  submitText="Attach"
+                  footer={
+                    <Typography.Text type="secondary">
+                      Raw passthrough — bhyve gets exclusive access to the whole disk, the same
+                      way immich&apos;s storage disk is attached. Only disks this host isn&apos;t
+                      already using (as a guest disk or a member of one of its own ZFS pools) are
+                      listed, but that check can&apos;t see every possible use (e.g. a manually
+                      mounted filesystem) — double-check before attaching. Takes effect on the
+                      next start.
+                    </Typography.Text>
+                  }
+                  onFinish={({ device }) => {
+                    if (!vm) return;
+                    attachPhysicalDisk.mutate(
+                      { name: vm.name, device },
+                      {
+                        onSuccess: () => {
+                          setAddDiskModalOpen(false);
+                          physicalDiskForm.resetFields();
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Form.Item label="Disk" name="device" rules={[{ required: true }]}>
+                    <Select
+                      placeholder={
+                        availablePhysicalDisks.length
+                          ? "Select a disk"
+                          : "No unused disks found on this host"
+                      }
+                      options={availablePhysicalDisks.map((d) => ({
+                        value: d.device,
+                        label: `${d.device} — ${d.model} (${formatBytes(d.size_bytes)})`,
+                      }))}
+                    />
+                  </Form.Item>
+                </ModalActionForm>
+              ),
+            },
+            {
+              key: "existing",
+              label: "Existing disk",
+              children: (
+                <ModalActionForm
+                  form={existingDiskForm}
+                  submitting={attachExistingDisk.isPending}
+                  submitText="Attach"
+                  footer={
+                    <Typography.Text type="secondary">
+                      Attached as-is, wherever it already lives — e.g. a disk detached from
+                      another VM, or a destination from a disk Copy above. Doesn&apos;t move or
+                      copy the file; detaching it later leaves it alone too, same as a physical
+                      disk or an attached ISO. Takes effect on the next start.
+                    </Typography.Text>
+                  }
+                  onFinish={({ path, is_cdrom }) => {
+                    if (!vm) return;
+                    attachExistingDisk.mutate(
+                      { name: vm.name, path, isCdrom: is_cdrom },
+                      {
+                        onSuccess: () => {
+                          setAddDiskModalOpen(false);
+                          existingDiskForm.resetFields();
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Form.Item label="Disk image" name="path" rules={[{ required: true }]}>
+                    <DirectoryPicker pickFiles placeholder="Pick an existing disk image" defaultPath={vmConfigDir} />
+                  </Form.Item>
+                  <Form.Item
+                    name="is_cdrom"
+                    valuePropName="checked"
+                    tooltip="E.g. re-attaching a detached cloud-init seed ISO. Protects the file from delete_file (never deleted, same as an installer ISO attach)."
+                  >
+                    <Checkbox>This is a CD-ROM/ISO, not a regular disk</Checkbox>
+                  </Form.Item>
+                </ModalActionForm>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       <Modal
-        title="Attach a physical disk"
-        open={physicalDiskModalOpen}
-        onCancel={() => setPhysicalDiskModalOpen(false)}
-        okText="Attach"
-        okButtonProps={{ loading: attachPhysicalDisk.isPending }}
-        onOk={async () => {
-          const { device } = await physicalDiskForm.validateFields();
-          if (!vm) return;
-          attachPhysicalDisk.mutate(
-            { name: vm.name, device },
-            {
-              onSuccess: () => {
-                setPhysicalDiskModalOpen(false);
-                physicalDiskForm.resetFields();
-              },
-            },
-          );
-        }}
-      >
-        <Form form={physicalDiskForm} layout="vertical">
-          <Form.Item label="Disk" name="device" rules={[{ required: true }]}>
-            <Select
-              placeholder={
-                availablePhysicalDisks.length
-                  ? "Select a disk"
-                  : "No unused disks found on this host"
-              }
-              options={availablePhysicalDisks.map((d) => ({
-                value: d.device,
-                label: `${d.device} — ${d.model} (${formatBytes(d.size_bytes)})`,
-              }))}
-            />
-          </Form.Item>
-        </Form>
-        <Typography.Text type="secondary">
-          Raw passthrough — bhyve gets exclusive access to the whole disk, the same way
-          immich&apos;s storage disk is attached. Only disks this host isn&apos;t already using
-          (as a guest disk or a member of one of its own ZFS pools) are listed, but that check
-          can&apos;t see every possible use (e.g. a manually mounted filesystem) — double-check
-          before attaching. Takes effect on the next start.
-        </Typography.Text>
-      </Modal>
-
-      <Modal
-        title="Attach an existing disk"
-        open={existingDiskModalOpen}
-        onCancel={() => setExistingDiskModalOpen(false)}
-        okText="Attach"
-        okButtonProps={{ loading: attachExistingDisk.isPending }}
-        onOk={async () => {
-          const { path, is_cdrom } = await existingDiskForm.validateFields();
-          if (!vm) return;
-          attachExistingDisk.mutate(
-            { name: vm.name, path, isCdrom: is_cdrom },
-            {
-              onSuccess: () => {
-                setExistingDiskModalOpen(false);
-                existingDiskForm.resetFields();
-              },
-            },
-          );
-        }}
-      >
-        <Form form={existingDiskForm} layout="vertical">
-          <Form.Item label="Disk image" name="path" rules={[{ required: true }]}>
-            <DirectoryPicker pickFiles placeholder="Pick an existing disk image" defaultPath={vmConfigDir} />
-          </Form.Item>
-          <Form.Item
-            name="is_cdrom"
-            valuePropName="checked"
-            tooltip="E.g. re-attaching a detached cloud-init seed ISO. Protects the file from delete_file (never deleted, same as an installer ISO attach)."
-          >
-            <Checkbox>This is a CD-ROM/ISO, not a regular disk</Checkbox>
-          </Form.Item>
-        </Form>
-        <Typography.Text type="secondary">
-          Attached as-is, wherever it already lives — e.g. a disk detached from another VM, or
-          a destination from a disk Copy above. Doesn&apos;t move or copy the file; detaching it
-          later leaves it alone too, same as a physical disk or an attached ISO. Takes effect on
-          the next start.
-        </Typography.Text>
-      </Modal>
-
-      <Modal
-        title="Attach an install ISO"
+        title="Attach an ISO"
         open={isoModalOpen}
         onCancel={() => setIsoModalOpen(false)}
-        okText="Attach"
-        okButtonProps={{ loading: attachCdrom.isPending }}
-        onOk={async () => {
-          const { iso_path, boot_first } = await isoForm.validateFields();
-          if (!vm) return;
-          attachCdrom.mutate(
-            { name: vm.name, iso_path, boot_first },
-            {
-              onSuccess: () => {
-                setIsoModalOpen(false);
-                isoForm.resetFields();
-              },
-            },
-          );
-        }}
+        footer={null}
+        destroyOnClose
       >
-        <Form form={isoForm} layout="vertical" initialValues={{ boot_first: false }}>
-          <Form.Item label="ISO" name="iso_path" rules={[{ required: true }]}>
-            <Select
-              placeholder={isoFiles?.length ? "Select an ISO" : "No ISOs found — add a directory in Storage"}
-              options={isoFiles?.map((iso) => ({
-                value: iso.path,
-                label: `${iso.name} (${iso.directory})`,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item name="boot_first" valuePropName="checked">
-            <Checkbox>Boot from this ISO first</Checkbox>
-          </Form.Item>
-        </Form>
-        <Typography.Text type="secondary">
-          Attached as a new disk — takes effect on the next start. &quot;Boot from this ISO
-          first&quot; forces it ahead of existing disks (e.g. a netboot/PXE ISO used to re-image
-          a master disk), without removing them — this also clears the VM's saved UEFI boot
-          settings (NVRAM), since a VM that's already booted once otherwise keeps ignoring the
-          new boot order.
-        </Typography.Text>
+        <Tabs
+          items={[
+            {
+              key: "attach",
+              label: "Attach ISO",
+              children: (
+                <ModalActionForm
+                  form={isoForm}
+                  initialValues={{ boot_first: false }}
+                  submitting={attachCdrom.isPending}
+                  submitText="Attach"
+                  footer={
+                    <Typography.Text type="secondary">
+                      Attached as a new disk — takes effect on the next start. &quot;Boot from
+                      this ISO first&quot; forces it ahead of existing disks (e.g. a netboot/PXE
+                      ISO used to re-image a master disk), without removing them — this also
+                      clears the VM's saved UEFI boot settings (NVRAM), since a VM that's already
+                      booted once otherwise keeps ignoring the new boot order.
+                    </Typography.Text>
+                  }
+                  onFinish={({ iso_path, boot_first }) => {
+                    if (!vm) return;
+                    attachCdrom.mutate(
+                      { name: vm.name, iso_path, boot_first },
+                      {
+                        onSuccess: () => {
+                          setIsoModalOpen(false);
+                          isoForm.resetFields();
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Form.Item label="ISO" name="iso_path" rules={[{ required: true }]}>
+                    <Select
+                      placeholder={isoFiles?.length ? "Select an ISO" : "No ISOs found — add a directory in Storage"}
+                      options={isoFiles?.map((iso) => ({
+                        value: iso.path,
+                        label: `${iso.name} (${iso.directory})`,
+                      }))}
+                    />
+                  </Form.Item>
+                  <Form.Item name="boot_first" valuePropName="checked">
+                    <Checkbox>Boot from this ISO first</Checkbox>
+                  </Form.Item>
+                </ModalActionForm>
+              ),
+            },
+            {
+              key: "reattach-seed",
+              label: "Re-attach seed ISO",
+              children: (
+                <Space direction="vertical" style={{ width: "100%" }}>
+                  <Typography.Paragraph type="secondary">
+                    Recovers a guest whose seed.iso (the cloud-init datasource a preset deploy
+                    generates) was detached before cloud-init ever read it. Only works if the
+                    file is still sitting in the guest&apos;s own directory.
+                  </Typography.Paragraph>
+                  {seedIsoAttached ? (
+                    <Typography.Text type="secondary">
+                      seed.iso is already attached to this VM.
+                    </Typography.Text>
+                  ) : (
+                    <Button
+                      type="primary"
+                      loading={reattachSeedIso.isPending}
+                      onClick={() =>
+                        vm &&
+                        reattachSeedIso.mutate(vm.name, { onSuccess: () => setIsoModalOpen(false) })
+                      }
+                    >
+                      Re-attach seed ISO
+                    </Button>
+                  )}
+                </Space>
+              ),
+            },
+          ]}
+        />
       </Modal>
 
       <Modal
