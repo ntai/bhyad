@@ -180,6 +180,56 @@ def test_run_download_job_marks_error_when_conversion_fails(session, settings, m
     assert "bad image" in refreshed.error
 
 
+def test_prune_old_jobs_keeps_only_most_recent_per_preset(session, settings):
+    from app.storage import jobs as jobs_storage
+
+    for _ in range(5):
+        jobs_storage.create_job(session, cloud_images._KIND, {"preset_id": "ubuntu-24.04"})
+    other = jobs_storage.create_job(session, cloud_images._KIND, {"preset_id": "debian-12"})
+
+    cloud_images._prune_old_jobs(session, "ubuntu-24.04")
+
+    session.expire_all()
+    remaining = jobs_storage.list_jobs(session, cloud_images._KIND)
+    ubuntu_jobs = [j for j in remaining if j.payload.get("preset_id") == "ubuntu-24.04"]
+    assert len(ubuntu_jobs) == cloud_images._KEEP_RECENT_JOBS_PER_PRESET
+    # a different preset's history is untouched
+    assert any(j.id == other.id for j in remaining)
+
+
+def test_run_download_job_prunes_old_rows_for_same_preset_once_finished(session, settings, monkeypatch):
+    import subprocess as subprocess_module
+    from pathlib import Path
+
+    from app.storage import jobs as jobs_storage
+
+    for _ in range(4):
+        old_job = jobs_storage.create_job(session, cloud_images._KIND, {"preset_id": "ubuntu-24.04"})
+        old_job.status = "done"
+    session.commit()
+
+    job = cloud_images.create_download_job(session, settings, "ubuntu-24.04")
+    monkeypatch.setattr(cloud_images.httpx, "stream", lambda *a, **k: FakeStream())
+
+    def fake_qemu_img(cmd, **kwargs):
+        Path(cmd[-1]).write_bytes(b"raw-image-bytes")
+        return subprocess_module.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(cloud_images.subprocess, "run", fake_qemu_img)
+
+    cloud_images.run_download_job(get_session_factory(), job.id)
+
+    session.expire_all()
+    remaining = [
+        j
+        for j in jobs_storage.list_jobs(session, cloud_images._KIND)
+        if j.payload.get("preset_id") == "ubuntu-24.04"
+    ]
+    assert len(remaining) == cloud_images._KEEP_RECENT_JOBS_PER_PRESET
+    # the job that just finished is the newest and always among those kept
+    assert job.id in {j.id for j in remaining}
+
+
 def _preset(preset_id, label):
     return CloudImagePreset(
         id=preset_id, label=label, os_family="linux", url="https://example.com/x.img", filename="x.img",

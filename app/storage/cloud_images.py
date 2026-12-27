@@ -14,6 +14,12 @@ from . import template_repo
 _CHUNK_SIZE = 1024 * 1024
 _KIND = "cloud_image_download"
 _QEMU_IMG_TIMEOUT = 1800
+# Once a download finishes (success or error), the preset's own `cached`
+# flag is the lasting record of whether it worked — a job row beyond
+# this many past attempts for the same preset isn't worth keeping
+# around, so run_download_job prunes down to this count every time one
+# finishes.
+_KEEP_RECENT_JOBS_PER_PRESET = 3
 
 
 class CloudImageError(RuntimeError):
@@ -160,6 +166,18 @@ def _convert_to_raw(src_path: Path, raw_path: Path) -> None:
         src_path.unlink(missing_ok=True)
 
 
+def _prune_old_jobs(session: Session, preset_id: str) -> None:
+    jobs = [
+        job for job in jobs_storage.list_jobs(session, _KIND) if job.payload.get("preset_id") == preset_id
+    ]
+    stale = jobs[_KEEP_RECENT_JOBS_PER_PRESET:]  # list_jobs is already newest-first
+    if not stale:
+        return
+    for job in stale:
+        session.delete(job)
+    session.commit()
+
+
 def run_download_job(session_factory: sessionmaker[Session], job_id: str) -> None:
     """Downloads the preset's image to a .src file, then converts it to
     the raw format bhyve's virtio-blk needs — see
@@ -172,6 +190,7 @@ def run_download_job(session_factory: sessionmaker[Session], job_id: str) -> Non
         if job is None:
             return
         url = job.payload["url"]
+        preset_id = job.payload["preset_id"]
         src_path = Path(job.payload["src_path"])
         target_raw_path = Path(job.payload["raw_path"])
     finally:
@@ -205,3 +224,12 @@ def run_download_job(session_factory: sessionmaker[Session], job_id: str) -> Non
         on_complete=lambda path: _convert_to_raw(path, target_raw_path),
         on_complete_status="converting",
     )
+
+    # run_stream_to_file_job never raises — it catches everything itself
+    # and leaves the job in "done" or "error" — so this always runs right
+    # after the job has reached its final status, regardless of outcome.
+    session = session_factory()
+    try:
+        _prune_old_jobs(session, preset_id)
+    finally:
+        session.close()
