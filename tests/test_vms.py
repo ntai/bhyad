@@ -73,7 +73,13 @@ def test_get_vm_shows_network_detail(datastore, db_session):
     resp = client.get("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()["networks"] == [
-        {"index": 0, "type": "virtio-net", "switch": "public", "mac": "58:9c:fc:00:00:01"}
+        {
+            "index": 0,
+            "type": "virtio-net",
+            "switch": "public",
+            "mac": "58:9c:fc:00:00:01",
+            "reported_ip": None,
+        }
     ]
 
 
@@ -715,6 +721,67 @@ def test_remove_network_not_found_vm(datastore):
     assert resp.status_code == 404
 
 
+def test_locate_network_ip_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/vms/web1/networks/0/locate-ip", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
+
+
+def test_locate_network_ip_not_found_vm(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/missing/networks/0/locate-ip", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
+
+
+def test_locate_network_ip_not_found_index(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/networks/0/locate-ip", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
+
+
+def test_locate_network_ip_returns_none_without_switch_or_mac(datastore, db_session):
+    db_session.add(GuestNetwork(guest_name="web1", network_index=0, type="virtio-net"))
+    db_session.commit()
+    token = make_token(["vm-operator"])
+
+    resp = client.post(
+        "/api/vms/web1/networks/0/locate-ip", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ip": None}
+
+
+def test_locate_network_ip_calls_netconf(datastore, db_session, monkeypatch):
+    db_session.add(
+        GuestNetwork(
+            guest_name="web1", network_index=0, type="virtio-net", switch="public", mac="58:9c:fc:00:00:01"
+        )
+    )
+    db_session.commit()
+    calls = []
+    monkeypatch.setattr(
+        vms_module.netconf,
+        "locate_ip_by_mac",
+        lambda switch, mac: calls.append((switch, mac)) or "192.168.10.50",
+    )
+    token = make_token(["vm-operator"])
+
+    resp = client.post(
+        "/api/vms/web1/networks/0/locate-ip", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ip": "192.168.10.50"}
+    assert calls == [("public", "58:9c:fc:00:00:01")]
+
+
 def test_start_vm_requires_operator_role(datastore):
     token = make_token(["vm-viewer"])
     resp = client.post("/api/vms/web1/start", headers={"Authorization": f"Bearer {token}"})
@@ -909,3 +976,82 @@ def test_delete_vm_removes_autostart_entry(datastore, db_session):
     assert resp.status_code == 204
 
     assert "web1" not in storage_guests.list_autostart_names(db_session)
+
+
+def test_phone_home_needs_no_authorization_header(datastore, db_session):
+    row = storage_guests.get_guest(db_session, "web1")
+    row.phone_home_token = "secrettok"
+    db_session.commit()
+
+    resp = client.post(
+        "/api/vms/web1/phone-home", params={"token": "secrettok", "mac": "58:9c:fc:00:00:01", "ip": "1.2.3.4"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+
+
+def test_phone_home_updates_matching_network(datastore, db_session):
+    db_session.add(
+        GuestNetwork(guest_name="web1", network_index=0, type="virtio-net", mac="58:9c:fc:00:00:01")
+    )
+    row = storage_guests.get_guest(db_session, "web1")
+    row.phone_home_token = "secrettok"
+    db_session.commit()
+
+    resp = client.post(
+        "/api/vms/web1/phone-home",
+        params={"token": "secrettok", "mac": "58:9c:fc:00:00:01", "ip": "192.168.10.50"},
+    )
+
+    assert resp.status_code == 200
+    db_session.expire_all()
+    net = storage_guests.list_networks(db_session, "web1")[0]
+    assert net.reported_ip == "192.168.10.50"
+
+
+def test_phone_home_wrong_token_rejected(datastore, db_session):
+    row = storage_guests.get_guest(db_session, "web1")
+    row.phone_home_token = "secrettok"
+    db_session.commit()
+
+    resp = client.post(
+        "/api/vms/web1/phone-home", params={"token": "wrong", "mac": "58:9c:fc:00:00:01", "ip": "1.2.3.4"}
+    )
+
+    assert resp.status_code == 403
+
+
+def test_phone_home_no_token_configured_rejected(datastore, db_session):
+    resp = client.post(
+        "/api/vms/web1/phone-home", params={"token": "anything", "mac": "58:9c:fc:00:00:01", "ip": "1.2.3.4"}
+    )
+
+    assert resp.status_code == 403
+
+
+def test_phone_home_unknown_guest_404(datastore):
+    resp = client.post(
+        "/api/vms/missing/phone-home", params={"token": "x", "mac": "58:9c:fc:00:00:01", "ip": "1.2.3.4"}
+    )
+
+    assert resp.status_code == 404
+
+
+def test_phone_home_unmatched_mac_is_a_noop(datastore, db_session):
+    db_session.add(
+        GuestNetwork(guest_name="web1", network_index=0, type="virtio-net", mac="58:9c:fc:00:00:01")
+    )
+    row = storage_guests.get_guest(db_session, "web1")
+    row.phone_home_token = "secrettok"
+    db_session.commit()
+
+    resp = client.post(
+        "/api/vms/web1/phone-home",
+        params={"token": "secrettok", "mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.10.50"},
+    )
+
+    assert resp.status_code == 200
+    db_session.expire_all()
+    net = storage_guests.list_networks(db_session, "web1")[0]
+    assert net.reported_ip is None

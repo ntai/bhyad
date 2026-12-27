@@ -38,6 +38,7 @@ import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../.
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
+import { LocateIpButton } from "../../components/locate-ip-button";
 import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
@@ -370,7 +371,21 @@ export function VmEditPage() {
         <Table.Column dataIndex="index" title="#" width={50} />
         <Table.Column dataIndex="type" title="Type" />
         <Table.Column dataIndex="switch" title="Switch" render={(v) => v ?? "-"} />
-        <Table.Column dataIndex="mac" title="MAC" render={(v) => v ?? "-"} />
+        <Table.Column
+          dataIndex="mac"
+          title="MAC"
+          render={(v) => (v ? <Typography.Text copyable>{v}</Typography.Text> : "-")}
+        />
+        <Table.Column
+          title="IP"
+          render={(_, net: VmDetail["networks"][number]) =>
+            vm && net.mac ? (
+              <LocateIpButton vmName={vm.name} networkIndex={net.index} reportedIp={net.reported_ip} />
+            ) : (
+              "-"
+            )
+          }
+        />
         <Table.Column
           title="Actions"
           render={(_, net: VmDetail["networks"][number]) =>

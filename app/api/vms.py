@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -14,6 +16,7 @@ from ..schemas import (
     DiskCopyJobOut,
     DiskCopyRequest,
     DiskCreate,
+    LocateIpResult,
     NetworkCreate,
     VmCreate,
     VmDetail,
@@ -23,7 +26,7 @@ from ..schemas import (
 from ..storage import disk_copy
 from ..storage import guests as guests_storage
 from ..storage import isos
-from ..vmbhyve import actions
+from ..vmbhyve import actions, netconf
 from ..vmbhyve.guest import Guest, find_guest_datastore, list_guests, load_guest
 
 router = APIRouter(prefix="/api/vms", tags=["vms"])
@@ -302,6 +305,63 @@ def remove_network(
     guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
+
+
+@router.post("/{name}/networks/{index}/locate-ip", response_model=LocateIpResult)
+def locate_network_ip(
+    name: str,
+    index: int,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> LocateIpResult:
+    """Best-effort: pings every host on this network's physical subnet
+    (populating the host's own ARP cache) and checks it for this
+    interface's MAC — see netconf.locate_ip_by_mac for why this exists
+    (bhyad has no visibility into whatever's actually handing out DHCP
+    leases). Takes a few seconds; None back doesn't necessarily mean the
+    guest's down, just that it didn't answer a ping in time."""
+    _require_guest(session, name)
+    net = next((n for n in guests_storage.list_networks(session, name) if n.network_index == index), None)
+    if net is None:
+        raise HTTPException(status_code=404, detail=f"network {index} not found")
+    if not net.switch or not net.mac:
+        return LocateIpResult(ip=None)
+    try:
+        ip = netconf.locate_ip_by_mac(net.switch, net.mac)
+    except netconf.NetworkError:
+        ip = None
+    return LocateIpResult(ip=ip)
+
+
+@router.post("/{name}/phone-home")
+def phone_home(
+    name: str,
+    token: str,
+    mac: str,
+    ip: str,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Deliberately **not** behind Depends(require_viewer/operator) — the
+    caller here is a guest VM's own first-boot runcmd (see
+    app/vmbhyve/cloud_init.py's _phone_home_runcmd_entry), which has no
+    bhyad user credentials to present. Authorized instead by the random
+    per-guest token actions.deploy_preset_guest generates and embeds in
+    the seed ISO, checked against GuestRecord.phone_home_token — wrong or
+    missing token (including a guest never deployed with call-home
+    enabled, which has no token at all) is rejected the same way. A MAC
+    that doesn't match any of this guest's own network rows is a no-op,
+    not an error, since a spoofed/foreign MAC reaching this far isn't
+    this caller's problem to be told about."""
+    row = guests_storage.get_guest(session, name)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"VM {name!r} not found")
+    if not row.phone_home_token or not secrets.compare_digest(row.phone_home_token, token):
+        raise HTTPException(status_code=403, detail="invalid token")
+    net = next((n for n in guests_storage.list_networks(session, name) if n.mac == mac), None)
+    if net is not None:
+        net.reported_ip = ip
+        session.commit()
+    return {"status": "ok"}
 
 
 @router.delete("/{name}", status_code=204)

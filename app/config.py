@@ -188,6 +188,14 @@ class Settings:
     # template_repo.py) — None if unset, same "feature hidden if
     # unconfigured" pattern as keycloak_admin/smtp above.
     template_repo_url: str | None
+    # bhyad's own externally-reachable base URL (e.g.
+    # "https://bhyad.home.cleanwinner.com") — uvicorn only binds
+    # 127.0.0.1, so a deployed guest can't reach it directly; this is
+    # what a preset-deployed guest's seed-ISO "call home" step (see
+    # app/vmbhyve/cloud_init.py) POSTs its MAC/IP back to, via whatever
+    # reverse proxy actually fronts this. None disables call-home
+    # entirely — same "feature hidden if unconfigured" pattern.
+    public_url: str | None
 
 
 def _vm_dirs_from_db(database_url: str) -> list[str] | None:
@@ -285,6 +293,7 @@ def get_settings() -> Settings:
     template_dir_str = config.get("template_dir")
     template_dir = Path(template_dir_str) if template_dir_str else None
     template_repo_url = config.get("template_repo_url")
+    public_url = config.get("public_url")
 
     return Settings(
         datastore_paths=datastore_paths,
@@ -304,4 +313,5 @@ def get_settings() -> Settings:
         cloud_image_presets=cloud_image_presets,
         template_dir=template_dir,
         template_repo_url=template_repo_url,
+        public_url=public_url,
     )

@@ -7,6 +7,7 @@ import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 import { useVmAction } from "../../providers/actions";
 import { canOperate } from "../../providers/auth";
+import { LocateIpButton } from "../../components/locate-ip-button";
 
 type VmDetail = components["schemas"]["VmDetail"];
 
@@ -134,7 +135,21 @@ export function VmShow() {
         <Table.Column dataIndex="index" title="#" width={50} />
         <Table.Column dataIndex="type" title="Type" />
         <Table.Column dataIndex="switch" title="Switch" render={(v) => v ?? "-"} />
-        <Table.Column dataIndex="mac" title="MAC" render={(v) => v ?? "-"} />
+        <Table.Column
+          dataIndex="mac"
+          title="MAC"
+          render={(v) => (v ? <Typography.Text copyable>{v}</Typography.Text> : "-")}
+        />
+        <Table.Column
+          title="IP"
+          render={(_, net: { index: number; mac: string | null; reported_ip: string | null }) =>
+            vm && net.mac ? (
+              <LocateIpButton vmName={vm.name} networkIndex={net.index} reportedIp={net.reported_ip} />
+            ) : (
+              "-"
+            )
+          }
+        />
       </Table>
 
       <Title level={5} style={{ marginTop: 24 }}>

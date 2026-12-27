@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.storage import guests as storage_guests
 from app.vmbhyve import guest as guest_module
 from tests.conftest import insert_guest
 
@@ -190,10 +191,30 @@ def test_networks_and_switches(tmp_path, db_session):
     assert g is not None
 
     assert g.networks == [
-        guest_module.NetworkInterface(index=0, type="virtio-net", switch="public", mac="58:9c:fc:00:00:01"),
-        guest_module.NetworkInterface(index=1, type="virtio-net", switch="dmz", mac=None),
+        guest_module.NetworkInterface(
+            index=0, type="virtio-net", switch="public", mac="58:9c:fc:00:00:01", reported_ip=None
+        ),
+        guest_module.NetworkInterface(index=1, type="virtio-net", switch="dmz", mac=None, reported_ip=None),
     ]
     assert g.switches == ["public", "dmz"]
+
+
+def test_networks_surfaces_reported_ip(tmp_path, db_session):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    insert_guest(
+        db_session,
+        "web1",
+        datastore_path=tmp_path,
+        networks=[{"type": "virtio-net", "switch": "public", "mac": "58:9c:fc:00:00:01"}],
+    )
+    row = storage_guests.list_networks(db_session, "web1")[0]
+    row.reported_ip = "192.168.10.50"
+    db_session.commit()
+
+    g = guest_module.load_guest(db_session, "web1")
+    assert g is not None
+    assert g.networks[0].reported_ip == "192.168.10.50"
 
 
 def test_list_guests_aggregates_across_datastores(tmp_path_factory, db_session):

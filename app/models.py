@@ -100,6 +100,12 @@ class GuestRecord(Base):
     graphics_res: Mapped[str | None] = mapped_column(String, nullable=True)
     xhci_mouse: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     extra_conf: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
+    # Set only for guests deployed from a preset with a seed ISO's
+    # "call home" step enabled (see app/vmbhyve/cloud_init.py) — the
+    # random token that step's runcmd sends back with its MAC/IP report,
+    # checked by POST /api/vms/{name}/phone-home instead of a normal
+    # bearer token (the guest has no bhyad user credentials to present).
+    phone_home_token: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
@@ -134,6 +140,12 @@ class GuestNetwork(Base):
     type: Mapped[str] = mapped_column(String, nullable=False)
     switch: Mapped[str | None] = mapped_column(String, nullable=True)
     mac: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Set by POST /api/vms/{name}/phone-home once this interface's guest
+    # self-reports — a one-shot thing (cloud-init's runcmd only ever runs
+    # on first boot), so this can go stale after a later reboot changes
+    # the DHCP lease; "Locate IP" (netconf.locate_ip_by_mac) is the
+    # manual fallback for that case.
+    reported_ip: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("guest_name", "network_index", name="uq_guest_networks_guest_index"),

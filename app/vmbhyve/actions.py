@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -209,6 +210,7 @@ def deploy_preset_guest(
     ssh_authorized_key: str,
     packages: list[str],
     runcmd: list[str],
+    public_url: str | None = None,
 ) -> None:
     """Create a guest from an already-downloaded cloud image instead of a
     blank disk: copies base_image_path (a cached, pre-converted raw image
@@ -219,7 +221,15 @@ def deploy_preset_guest(
     as disk1 so the image's own first-boot cloud-init run picks up
     hostname/SSH key/packages/commands with no interactive install step.
     Otherwise mirrors create_guest exactly (same validation, same
-    guest_dir.mkdir()-then-rollback-on-exception shape)."""
+    guest_dir.mkdir()-then-rollback-on-exception shape).
+
+    public_url (settings.public_url — the caller's job to resolve, same
+    split as base_image_path) enables the seed's "call home" step: a
+    random token is generated and stored on the guest row, and the seed
+    ISO gets one extra runcmd entry that POSTs the guest's own MAC/IP to
+    POST /api/vms/{name}/phone-home, checked against that same token
+    (the guest has no bhyad user credentials for a normal bearer token).
+    None (the default) skips this entirely — no token, no extra runcmd."""
     if not is_valid_name(name):
         raise VmActionError("deploy", name, "invalid guest name")
     if not _SIZE_RE.match(disk_size):
@@ -256,6 +266,7 @@ def deploy_preset_guest(
         if result.returncode != 0:
             raise VmActionError("deploy", name, f"failed to resize disk image: {result.stderr.strip()}")
 
+        phone_home_token = secrets.token_urlsafe(16) if public_url else None
         seed_path = guest_dir / "seed.iso"
         try:
             cloud_init.build_seed_iso(
@@ -264,6 +275,9 @@ def deploy_preset_guest(
                 ssh_authorized_key=ssh_authorized_key,
                 packages=packages,
                 runcmd=runcmd,
+                phone_home=(f"{public_url}/api/vms/{name}/phone-home", phone_home_token)
+                if public_url
+                else None,
             )
         except cloud_init.CloudInitError as exc:
             raise VmActionError("deploy", name, str(exc)) from exc
@@ -288,6 +302,7 @@ def deploy_preset_guest(
             graphics_enabled=graphics,
             graphics_res=(graphics_res or _DEFAULT_GRAPHICS_RES) if graphics else None,
             xhci_mouse=graphics,
+            phone_home_token=phone_home_token,
         )
         storage_guests.insert_guest(session, guest, disk_rows, network_rows)
     except Exception:

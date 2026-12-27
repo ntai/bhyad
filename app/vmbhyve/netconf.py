@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import re
 import subprocess
+
+_MEMBER_RE = re.compile(r"^\s*member:\s+(\S+)")
+_TAP_RE = re.compile(r"^tap\d+$")
+_INET_RE = re.compile(r"inet (\d+\.\d+\.\d+\.\d+) netmask (0x[0-9a-fA-F]+)")
+_ARP_LINE_RE = re.compile(r"\(([\d.]+)\) at ([0-9a-fA-F:]+)")
+# A sweep fires one ping per candidate host, concurrently — cap how big a
+# subnet we're willing to do that to (a /22 is already 1022 addresses).
+_MAX_SWEEP_ADDRESSES = 1024
 
 
 class NetworkError(RuntimeError):
@@ -55,3 +65,84 @@ def create_tap(guest_name: str, index: int, switch_name: str | None) -> str:
 
 def destroy_tap(tap: str) -> None:
     subprocess.run(["ifconfig", tap, "destroy"], capture_output=True, timeout=10)
+
+
+def _bridge_members(bridge: str) -> list[str]:
+    output = subprocess.run(
+        ["ifconfig", bridge], capture_output=True, text=True, timeout=10
+    ).stdout
+    return [m.group(1) for line in output.splitlines() if (m := _MEMBER_RE.match(line))]
+
+
+def _uplink_interface(bridge: str) -> str | None:
+    """The bridge member that isn't one of bhyad's own guest taps — i.e.
+    whatever actually connects this switch to the real LAN (a physical
+    NIC, a lagg, a vlan interface, ...). None for a switch with no such
+    member (a purely internal/isolated switch, or one that just has no
+    guests on it yet) — there's nothing to derive a subnet from."""
+    for member in _bridge_members(bridge):
+        if not _TAP_RE.match(member):
+            return member
+    return None
+
+
+def _interface_ipv4_network(iface: str) -> ipaddress.IPv4Network | None:
+    output = subprocess.run(["ifconfig", iface], capture_output=True, text=True, timeout=10).stdout
+    m = _INET_RE.search(output)
+    if not m:
+        return None
+    addr, netmask_hex = m.groups()
+    netmask = str(ipaddress.IPv4Address(int(netmask_hex, 16)))
+    return ipaddress.ip_network(f"{addr}/{netmask}", strict=False)
+
+
+def _ping_sweep(subnet: ipaddress.IPv4Network, timeout_s: int = 1) -> None:
+    """Fires one ping per candidate host, all concurrently (not awaited
+    one at a time) — total wall time is ~timeout_s, not
+    num_addresses * timeout_s. The replies themselves are discarded; the
+    only thing this is actually for is the side effect of populating the
+    kernel's own ARP cache, which _read_arp_table() then reads."""
+    procs = [
+        subprocess.Popen(
+            ["ping", "-c", "1", "-t", str(timeout_s), str(host)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for host in subnet.hosts()
+    ]
+    for proc in procs:
+        proc.wait()
+
+
+def _read_arp_table() -> dict[str, str]:
+    output = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=10).stdout
+    table: dict[str, str] = {}
+    for line in output.splitlines():
+        m = _ARP_LINE_RE.search(line)
+        if m:
+            table[m.group(2).lower()] = m.group(1)
+    return table
+
+
+def locate_ip_by_mac(switch_name: str, mac: str) -> str | None:
+    """Best-effort MAC->IP lookup for a guest's network interface: finds
+    the switch's bridge and its physical uplink member, derives that
+    uplink's own IPv4 subnet, pings every host in it (see _ping_sweep),
+    then checks the host's ARP table for the guest's MAC. This is the
+    only MAC->IP lookup bhyad can do without knowing anything about
+    whatever's actually handing out DHCP leases on the LAN (a separate
+    router in the common case, invisible to this host).
+
+    Returns None if the switch has no physical uplink (an isolated
+    switch — nothing to sweep), the uplink's subnet is too large to
+    safely sweep, or the MAC just doesn't turn up (guest not up,
+    firewalled against ping, IPv6-only, ...)."""
+    bridge = switch_interface(switch_name)
+    uplink = _uplink_interface(bridge)
+    if uplink is None:
+        return None
+    subnet = _interface_ipv4_network(uplink)
+    if subnet is None or subnet.num_addresses > _MAX_SWEEP_ADDRESSES:
+        return None
+    _ping_sweep(subnet)
+    return _read_arp_table().get(mac.lower())

@@ -616,6 +616,73 @@ def test_deploy_preset_guest_copies_base_image_and_creates_disks(tmp_path, db_se
     assert networks[0].switch == "public"
 
 
+def test_deploy_preset_guest_skips_phone_home_without_public_url(tmp_path, db_session, monkeypatch):
+    seed_calls = []
+    monkeypatch.setattr(
+        actions.cloud_init,
+        "build_seed_iso",
+        lambda dest_path, **kwargs: (seed_calls.append(kwargs), dest_path.write_bytes(b"x"))[1],
+    )
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x")
+
+    actions.deploy_preset_guest(
+        db_session,
+        tmp_path,
+        "web1",
+        base_image_path=base_image,
+        cpu="2",
+        memory="1G",
+        disk_size="1M",
+        switch=None,
+        graphics=False,
+        graphics_res=None,
+        hostname="web1",
+        ssh_authorized_key="ssh-ed25519 AAAA",
+        packages=[],
+        runcmd=[],
+    )
+
+    assert seed_calls[0]["phone_home"] is None
+    row = db_session.get(GuestRecord, "web1")
+    assert row.phone_home_token is None
+
+
+def test_deploy_preset_guest_enables_phone_home_with_public_url(tmp_path, db_session, monkeypatch):
+    seed_calls = []
+    monkeypatch.setattr(
+        actions.cloud_init,
+        "build_seed_iso",
+        lambda dest_path, **kwargs: (seed_calls.append(kwargs), dest_path.write_bytes(b"x"))[1],
+    )
+    base_image = tmp_path / "ubuntu-24.04.raw"
+    base_image.write_bytes(b"x")
+
+    actions.deploy_preset_guest(
+        db_session,
+        tmp_path,
+        "web1",
+        base_image_path=base_image,
+        cpu="2",
+        memory="1G",
+        disk_size="1M",
+        switch=None,
+        graphics=False,
+        graphics_res=None,
+        hostname="web1",
+        ssh_authorized_key="ssh-ed25519 AAAA",
+        packages=[],
+        runcmd=[],
+        public_url="https://bhyad.example.com",
+    )
+
+    url, token = seed_calls[0]["phone_home"]
+    assert url == "https://bhyad.example.com/api/vms/web1/phone-home"
+    assert token
+    row = db_session.get(GuestRecord, "web1")
+    assert row.phone_home_token == token
+
+
 def test_deploy_preset_guest_rejects_missing_base_image(tmp_path, db_session):
     with pytest.raises(actions.VmActionError, match="not downloaded yet"):
         actions.deploy_preset_guest(

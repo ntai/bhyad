@@ -177,6 +177,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vms/{name}/networks/{index}/locate-ip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Locate Network Ip
+         * @description Best-effort: pings every host on this network's physical subnet
+         *     (populating the host's own ARP cache) and checks it for this
+         *     interface's MAC — see netconf.locate_ip_by_mac for why this exists
+         *     (bhyad has no visibility into whatever's actually handing out DHCP
+         *     leases). Takes a few seconds; None back doesn't necessarily mean the
+         *     guest's down, just that it didn't answer a ping in time.
+         */
+        post: operations["locate_network_ip_api_vms__name__networks__index__locate_ip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vms/{name}/phone-home": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Phone Home
+         * @description Deliberately **not** behind Depends(require_viewer/operator) — the
+         *     caller here is a guest VM's own first-boot runcmd (see
+         *     app/vmbhyve/cloud_init.py's _phone_home_runcmd_entry), which has no
+         *     bhyad user credentials to present. Authorized instead by the random
+         *     per-guest token actions.deploy_preset_guest generates and embeds in
+         *     the seed ISO, checked against GuestRecord.phone_home_token — wrong or
+         *     missing token (including a guest never deployed with call-home
+         *     enabled, which has no token at all) is rejected the same way. A MAC
+         *     that doesn't match any of this guest's own network rows is a no-op,
+         *     not an error, since a spoofed/foreign MAC reaching this far isn't
+         *     this caller's problem to be told about.
+         */
+        post: operations["phone_home_api_vms__name__phone_home_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vms/{name}/start": {
         parameters: {
             query?: never;
@@ -1075,6 +1130,11 @@ export interface components {
             /** Size */
             size: number;
         };
+        /** LocateIpResult */
+        LocateIpResult: {
+            /** Ip */
+            ip: string | null;
+        };
         /** NetworkCreate */
         NetworkCreate: {
             /** Switch */
@@ -1090,6 +1150,8 @@ export interface components {
             switch: string | null;
             /** Mac */
             mac: string | null;
+            /** Reported Ip */
+            reported_ip: string | null;
         };
         /** PresetDeployRequest */
         PresetDeployRequest: {
@@ -1778,6 +1840,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VmDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    locate_network_ip_api_vms__name__networks__index__locate_ip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocateIpResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    phone_home_api_vms__name__phone_home_post: {
+        parameters: {
+            query: {
+                token: string;
+                mac: string;
+                ip: string;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */

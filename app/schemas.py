@@ -55,6 +55,11 @@ class NetworkInterfaceOut(BaseModel):
     type: str
     switch: str | None
     mac: str | None
+    reported_ip: str | None
+
+
+class LocateIpResult(BaseModel):
+    ip: str | None
 
 
 class VmDetail(VmSummary):

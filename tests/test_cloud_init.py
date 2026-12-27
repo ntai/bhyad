@@ -36,6 +36,30 @@ def test_render_user_data_includes_packages_and_runcmd_when_given():
     assert "package_update: true" in doc
 
 
+def test_render_user_data_includes_phone_home_runcmd_when_given():
+    doc = cloud_init.render_user_data(
+        hostname="web1",
+        ssh_authorized_key="ssh-ed25519 AAAA me@laptop",
+        packages=[],
+        runcmd=["echo custom"],
+        phone_home=("https://bhyad.example.com/api/vms/web1/phone-home", "tok-123"),
+    )
+
+    assert "echo custom" in doc
+    assert "https://bhyad.example.com/api/vms/web1/phone-home" in doc
+    assert "tok-123" in doc
+    assert "--data-urlencode" in doc
+
+
+def test_render_user_data_omits_phone_home_when_not_given():
+    doc = cloud_init.render_user_data(
+        hostname="web1", ssh_authorized_key="ssh-ed25519 AAAA me@laptop", packages=[], runcmd=[]
+    )
+
+    assert "curl" not in doc
+    assert "phone-home" not in doc
+
+
 def test_render_meta_data_includes_instance_id_and_hostname():
     doc = cloud_init.render_meta_data(hostname="web1", instance_id="abc-123")
 

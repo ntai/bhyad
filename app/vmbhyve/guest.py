@@ -39,6 +39,7 @@ class NetworkInterface:
     type: str
     switch: str | None
     mac: str | None
+    reported_ip: str | None
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,11 @@ class Guest:
     config: dict[str, str]
     status: GuestStatus
     vnc: VncInfo | None
+    # network_index -> last self-reported IP (see POST /api/vms/{name}/
+    # phone-home) — kept separate from `config` rather than folded into
+    # it like disk{N}_*/network{N}_* are, since it isn't a vm-bhyve .conf
+    # concept at all (to_config_dict/export_guest_conf never see it).
+    reported_ips: dict[int, str]
 
     @property
     def cpu(self) -> str | None:
@@ -125,6 +131,7 @@ class Guest:
                     type=self.config[f"network{index}_type"],
                     switch=self.config.get(f"network{index}_switch"),
                     mac=self.config.get(f"network{index}_mac"),
+                    reported_ip=self.reported_ips.get(index),
                 )
             )
             index += 1
@@ -311,7 +318,10 @@ def load_guest(session: Session, name: str) -> Guest | None:
     running = _is_running(name)
     status = GuestStatus.RUNNING if running else GuestStatus.STOPPED
     vnc = _read_vnc_info(guest_dir, config) if running else None
-    return Guest(name=name, path=guest_dir, config=config, status=status, vnc=vnc)
+    reported_ips = {n.network_index: n.reported_ip for n in networks if n.reported_ip}
+    return Guest(
+        name=name, path=guest_dir, config=config, status=status, vnc=vnc, reported_ips=reported_ips
+    )
 
 
 def list_guests(session: Session) -> list[Guest]:

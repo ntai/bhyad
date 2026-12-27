@@ -205,6 +205,20 @@ export function useVmAction() {
     onError,
   });
 
+  // No invalidateVm here — this doesn't change any persisted state, just
+  // returns a best-effort, right-now answer the caller shows inline
+  // (see components/locate-ip-button.tsx) rather than something worth
+  // refetching the VM over.
+  const locateIp = useMutation({
+    mutationFn: async ({ name, index }: { name: string; index: number }) =>
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/networks/{index}/locate-ip", {
+          params: { path: { name, index } },
+        }),
+      ),
+    onError,
+  });
+
   // Bypasses Refine's generic useDelete — it has no way to pass the
   // per-disk delete-or-keep choice through as a query param.
   const deleteVm = useMutation({
@@ -230,6 +244,7 @@ export function useVmAction() {
     detachDisk,
     addNetwork,
     removeNetwork,
+    locateIp,
     deleteVm,
   };
 }

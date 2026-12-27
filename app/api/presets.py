@@ -119,6 +119,7 @@ def deploy_preset(
             ssh_authorized_key=payload.ssh_authorized_key,
             packages=payload.packages,
             runcmd=payload.runcmd,
+            public_url=settings.public_url,
         )
         actions.start_guest(session, payload.name)
     except actions.VmActionError as exc:
