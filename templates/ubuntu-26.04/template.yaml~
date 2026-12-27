@@ -1,0 +1,9 @@
+label: Ubuntu 24.04 LTS
+os_family: ubuntu
+url: https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img
+filename: ubuntu-24.04-server-cloudimg-amd64.img
+disk_size: 20G
+description: >-
+  Log in as user 'ubuntu' with the SSH key you provide below — there is no
+  password, console login will not work. Find the VM's IP from its VNC console
+  (login banner) or your router's DHCP leases; bhyad doesn't show it yet.
