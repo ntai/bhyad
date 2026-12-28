@@ -1,18 +1,30 @@
 # bhyad
 
-A FastAPI service for managing `bhyve` VMs on FreeBSD. It reads the same
-on-disk datastore layout and `.conf` format that
-[vm-bhyve](https://github.com/churchers/vm-bhyve) uses, but drives `bhyve`
+A FastAPI service for managing `bhyve` VMs on FreeBSD. It drives `bhyve`
 directly (boot firmware, disks, network taps/bridges, process lifecycle)
-instead of shelling out to the `vm` command. Access is controlled with
-OAuth2 bearer tokens issued by Keycloak.
+instead of shelling out to the `vm` command — a guest's config is a row in
+bhyad's own database, not a `.conf` file. Access is controlled with OAuth2
+bearer tokens issued by Keycloak.
+
+[vm-bhyve](https://github.com/churchers/vm-bhyve) only comes in as a
+**transition path**, not an ongoing compatibility target: point bhyad at an
+existing `vm-bhyve` datastore and it auto-imports any guest it finds a
+`.conf` for into the database on startup (see
+[Migrating from vm-bhyve](#migrating-from-vm-bhyve) below), after which that
+guest is managed through bhyad like any other — there's no attempt to keep
+behavior or `.conf` semantics in lockstep with upstream `vm-bhyve` going
+forward.
 
 ## Requirements
 
-- FreeBSD, with a `vm-bhyve`-style datastore already set up (`sysrc vm_dir`
-  pointing at a plain directory or a `zfs:pool/dataset` spec) and at least
-  one existing switch (`vm switch create ...`) if your guests use networking.
+- FreeBSD, with at least one existing switch (`vm switch create ...`) if
+  your guests use networking. A plain directory or `zfs:pool/dataset` works
+  as a datastore; it only needs to already be `vm-bhyve`-shaped if you're
+  migrating existing guests off of it (see below).
 - Python >= 3.15 on `PATH` (e.g. `pkg install python315`), plus `poetry`.
+- A reachable Postgres database — this is where every guest's config
+  actually lives (see [Configuration](#configuration) below for the
+  connection string).
 - A reachable Keycloak instance (see [Keycloak setup](#keycloak-setup) below
   if you need to stand one up).
 
@@ -84,12 +96,37 @@ there's no equivalent of `sudo -E` needed to get secrets into the process
 — keep the file itself root-owned and `chmod 600` instead (it holds the
 database password in plaintext, same sensitivity as the old `.env`).
 
-The VM datastore location (`vm_dir`) and the boot-time autostart list
-(`vm_list`) — the same two settings vm-bhyve itself reads from
-`/etc/rc.conf` — live in the database instead, so bhyad can run as its
-own daemon without editing rc.conf on every change. On a fresh database
-they fall back to `sysrc -n vm_dir`/`/vm` so the app still works pre-migration.
-To move an existing `vm`-managed host onto bhyad:
+In Keycloak, the access token's `aud` claim only includes a client's ID if
+that client has an **audience mapper** configured (built-in protocol mapper
+type `oidc-audience-mapper`, "Included Client Audience" = your client ID).
+Without it, every request will 401 with an audience mismatch.
+
+## Migrating from vm-bhyve
+
+Everything described here is a one-way or best-effort transition step, not
+a maintained compatibility layer — once a guest (or the host's settings)
+has moved into bhyad's database, nothing here keeps it in sync with
+`vm-bhyve`/`/etc/rc.conf` going forward.
+
+**Guests**: on every startup, bhyad scans each configured datastore for a
+`<name>/<name>.conf` it doesn't already have a database row for and imports
+it (`app/vmbhyve/migration.py:sweep_import_untracked_guests`) — disks,
+networks, CPU/memory, and any `.conf` key it doesn't otherwise model (e.g.
+`vnc_password`) are kept verbatim in an `extra_conf` field rather than
+dropped. This is automatic and safe to leave running indefinitely (already-
+imported guests are just skipped), but it's meant to get existing `vm`-
+managed guests onto bhyad once, not to keep reading `.conf` files as a
+matter of course. The inverse, `export_guest_conf`, writes a guest's
+current database row back out as a plain `.conf` — useful if you want to
+drop back to `vm` itself — but isn't wired up to an API route yet; call it
+directly (`python -c "..."`) if you need it today.
+
+**Settings** (`vm_dir`/`vm_list` — the datastore path and boot-time
+autostart list, read from `/etc/rc.conf` by `vm-bhyve` itself): these live
+in bhyad's database instead, so it can run as its own daemon without
+editing `rc.conf` on every change. On a fresh database they fall back to
+`sysrc -n vm_dir`/`/vm` so the app still works pre-migration. To move an
+existing `vm`-managed host's settings onto bhyad:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $TOKEN" https://.../api/settings/import
@@ -101,11 +138,6 @@ database's current values back out via `sysrc`, e.g. to fall back to plain
 `vm` if bhyad is ever removed). `vm_dir` is resolved once at startup and
 cached for the process lifetime, same as the config file above — changing
 it via `PUT /api/settings/vm_dir` needs a restart to take effect.
-
-In Keycloak, the access token's `aud` claim only includes a client's ID if
-that client has an **audience mapper** configured (built-in protocol mapper
-type `oidc-audience-mapper`, "Included Client Audience" = your client ID).
-Without it, every request will 401 with an audience mismatch.
 
 ## Running
 
