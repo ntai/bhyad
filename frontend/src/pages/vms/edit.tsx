@@ -6,6 +6,7 @@ import {
   AutoComplete,
   Button,
   Checkbox,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -19,10 +20,11 @@ import {
   TreeSelect,
   Typography,
   type FormInstance,
+  type MenuProps,
 } from "antd";
 import {
-  CopyOutlined,
   DeleteOutlined,
+  MoreOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   PoweroffOutlined,
@@ -144,6 +146,7 @@ export function VmEditPage() {
   const [networkForm] = Form.useForm<{ switch?: string }>();
   const [copyModalDiskIndex, setCopyModalDiskIndex] = useState<number>();
   const [copyForm] = Form.useForm<{ destination_directory: string; filename?: string }>();
+  const [deleteDiskConfirmIndex, setDeleteDiskConfirmIndex] = useState<number>();
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteDiskIndexes, setDeleteDiskIndexes] = useState<Set<number>>(new Set());
 
@@ -318,79 +321,66 @@ export function VmEditPage() {
         )}
       </Space>
       <Table dataSource={disks} rowKey="index" pagination={false} size="small">
-        <Table.Column dataIndex="index" title="#" width={50} />
-        <Table.Column dataIndex="type" title="Type" />
-        <Table.Column dataIndex="dev" title="Dev" />
+        <Table.Column dataIndex="index" title="#" width={40} />
+        <Table.Column dataIndex="type" title="Type" width={90} ellipsis />
+        <Table.Column dataIndex="dev" title="Dev" width={70} ellipsis />
         <Table.Column dataIndex="name" title="Path" ellipsis />
         <Table.Column
           dataIndex="size_bytes"
           title="Size"
+          width={80}
           render={(v: number | null) => (v ? formatBytes(v) : "-")}
         />
         <Table.Column
           title="Actions"
-          render={(_, disk: VmDetail["disks"][number]) => (
-            <Space>
-              {disk.type !== "ahci-cd" && (
+          width={60}
+          render={(_, disk: VmDetail["disks"][number]) => {
+            const canDetach = disk.index === lastDiskIndex || !running;
+            const blockedTitle = canDetach
+              ? undefined
+              : `detach disk${lastDiskIndex}+ first, or stop the VM — any disk can be detached once it's stopped`;
+            const items: MenuProps["items"] = [
+              ...(disk.type !== "ahci-cd"
+                ? [
+                    {
+                      key: "copy",
+                      label: "Copy",
+                      disabled: running,
+                      title: running
+                        ? "Stop the VM first — a live copy wouldn't be consistent"
+                        : undefined,
+                    },
+                  ]
+                : []),
+              {
+                key: "detach",
+                label: "Detach",
+                disabled: !canDetach,
+                title: blockedTitle,
+              },
+              ...(disk.type !== "ahci-cd"
+                ? [{ key: "delete", label: "Delete", danger: true, disabled: !canDetach, title: blockedTitle }]
+                : []),
+            ];
+            return (
+              <Dropdown
+                menu={{
+                  items,
+                  onClick: ({ key }) => {
+                    if (key === "copy") setCopyModalDiskIndex(disk.index);
+                    else if (key === "detach") vm && detachDisk.mutate({ name: vm.name, index: disk.index });
+                    else if (key === "delete") setDeleteDiskConfirmIndex(disk.index);
+                  },
+                }}
+              >
                 <Button
                   size="small"
-                  icon={<CopyOutlined />}
-                  disabled={running}
-                  title={running ? "Stop the VM first — a live copy wouldn't be consistent" : undefined}
-                  onClick={() => setCopyModalDiskIndex(disk.index)}
-                >
-                  Copy
-                </Button>
-              )}
-              {(() => {
-                const canDetach = disk.index === lastDiskIndex || !running;
-                const blockedTitle = canDetach
-                  ? undefined
-                  : `detach disk${lastDiskIndex}+ first, or stop the VM — any disk can be detached once it's stopped`;
-                return (
-                  <>
-                    <Button
-                      size="small"
-                      disabled={!canDetach}
-                      title={blockedTitle}
-                      loading={
-                        detachDisk.isPending &&
-                        detachDisk.variables?.index === disk.index &&
-                        !detachDisk.variables?.deleteFile
-                      }
-                      onClick={() => vm && detachDisk.mutate({ name: vm.name, index: disk.index })}
-                    >
-                      Detach
-                    </Button>
-                    {disk.type !== "ahci-cd" && (
-                      <Popconfirm
-                        title={`Delete disk${disk.index}?`}
-                        description={`Deletes ${disk.name} — this can't be undone. (A raw passthrough device is left alone regardless.)`}
-                        disabled={!canDetach}
-                        onConfirm={() =>
-                          vm && detachDisk.mutate({ name: vm.name, index: disk.index, deleteFile: true })
-                        }
-                      >
-                        <Button
-                          size="small"
-                          danger
-                          disabled={!canDetach}
-                          title={blockedTitle}
-                          loading={
-                            detachDisk.isPending &&
-                            detachDisk.variables?.index === disk.index &&
-                            detachDisk.variables?.deleteFile
-                          }
-                        >
-                          Delete
-                        </Button>
-                      </Popconfirm>
-                    )}
-                  </>
-                );
-              })()}
-            </Space>
-          )}
+                  icon={<MoreOutlined />}
+                  loading={detachDisk.isPending && detachDisk.variables?.index === disk.index}
+                />
+              </Dropdown>
+            );
+          }}
         />
       </Table>
 
@@ -864,6 +854,29 @@ export function VmEditPage() {
           Runs as a background job — large disks can take a while; progress shows up in the Disk
           copies table below the VM's disks.
         </Typography.Text>
+      </Modal>
+
+      <Modal
+        title={`Delete disk${deleteDiskConfirmIndex ?? ""}?`}
+        open={deleteDiskConfirmIndex !== undefined}
+        onCancel={() => setDeleteDiskConfirmIndex(undefined)}
+        okText="Delete"
+        okButtonProps={{
+          danger: true,
+          loading: detachDisk.isPending && detachDisk.variables?.deleteFile,
+        }}
+        onOk={() => {
+          if (!vm || deleteDiskConfirmIndex === undefined) return;
+          detachDisk.mutate(
+            { name: vm.name, index: deleteDiskConfirmIndex, deleteFile: true },
+            { onSuccess: () => setDeleteDiskConfirmIndex(undefined) },
+          );
+        }}
+      >
+        <Typography.Paragraph>
+          Deletes {disks.find((d) => d.index === deleteDiskConfirmIndex)?.name} — this can&apos;t
+          be undone. (A raw passthrough device is left alone regardless.)
+        </Typography.Paragraph>
       </Modal>
 
       <Modal
