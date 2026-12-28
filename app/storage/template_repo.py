@@ -52,7 +52,7 @@ def scan_templates_dir(templates_dir: Path) -> list[CloudImagePreset]:
     continue style as migration.py's sweep_import_untracked_guests — one
     bad template.yaml never hides the rest of the catalog. Shared by
     list_synced_presets (templates_dir = <repo_dir>/templates) and
-    list_local_dir_presets (templates_dir = Settings.template_dir itself
+    list_local_dir_presets (templates_dir = each entry of Settings.template_dirs itself
     — no extra "templates/" nesting needed when you're already pointing
     straight at it)."""
     if not templates_dir.is_dir():
@@ -77,7 +77,14 @@ def list_synced_presets(settings: Settings) -> list[CloudImagePreset]:
 
 
 def list_local_dir_presets(settings: Settings) -> list[CloudImagePreset]:
-    """[] if template_dir isn't configured (or doesn't exist)."""
-    if not settings.template_dir:
-        return []
-    return scan_templates_dir(settings.template_dir)
+    """[] if no template_dirs are configured. Scans every configured
+    directory and merges the results by id — a later directory in the
+    list wins over an earlier one for the same id, same "later wins"
+    rule all_presets uses across its own merge layers — so e.g. a
+    second, more-specific collection can override one entry from a
+    shared general-purpose one without needing to duplicate the rest."""
+    by_id: dict[str, CloudImagePreset] = {}
+    for templates_dir in settings.template_dirs:
+        for preset in scan_templates_dir(templates_dir):
+            by_id[preset.id] = preset
+    return list(by_id.values())

@@ -171,19 +171,23 @@ class Settings:
     # smtp/keycloak_admin above — the feature is just hidden if empty.
     pxe_isos: list[PxeIsoConfig]
     # The bhyad.yaml cloud_image_presets: entries only — NOT merged with
-    # template_dir/template_repo_url's templates here;
+    # template_dirs/template_repo_url's templates here;
     # app/storage/cloud_images.py's all_presets() does that three-way
-    # merge (template_dir < template_repo_url < this field), read fresh
+    # merge (template_dirs < template_repo_url < this field), read fresh
     # on every call so a directory edit or "Sync now" doesn't need a
     # process restart to show up. No built-in presets are hardcoded in
     # Python any more — see templates/ at the repo root for the ones
-    # bhyad ships with, loaded only if template_dir points at them.
+    # bhyad ships with, loaded only if template_dirs points at them.
     cloud_image_presets: list[CloudImagePreset]
-    # Local directory of templates/<id>/template.yaml manifests (app/
+    # Local directories of templates/<id>/template.yaml manifests (app/
     # storage/template_repo.py's scan_templates_dir) — the non-git
-    # counterpart to template_repo_url below. None if unset, same
-    # "feature hidden if unconfigured" pattern as keycloak_admin/smtp.
-    template_dir: Path | None
+    # counterpart to template_repo_url below. Lets separate template
+    # collections (e.g. this repo's own templates/ plus a checkout of
+    # someone else's) be used side by side; a later directory's preset
+    # wins over an earlier one for the same id (see
+    # template_repo.list_local_dir_presets). Empty list if unconfigured,
+    # same "feature hidden if unconfigured" pattern as keycloak_admin/smtp.
+    template_dirs: list[Path]
     # Optional git repo of additional templates (app/storage/
     # template_repo.py) — None if unset, same "feature hidden if
     # unconfigured" pattern as keycloak_admin/smtp above.
@@ -290,8 +294,7 @@ def get_settings() -> Settings:
         if isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")
     ]
 
-    template_dir_str = config.get("template_dir")
-    template_dir = Path(template_dir_str) if template_dir_str else None
+    template_dirs = [Path(p) for p in (config.get("template_dirs") or []) if p]
     template_repo_url = config.get("template_repo_url")
     public_url = config.get("public_url")
 
@@ -311,7 +314,7 @@ def get_settings() -> Settings:
         smtp=smtp,
         pxe_isos=pxe_isos,
         cloud_image_presets=cloud_image_presets,
-        template_dir=template_dir,
+        template_dirs=template_dirs,
         template_repo_url=template_repo_url,
         public_url=public_url,
     )

@@ -27,14 +27,14 @@ class CloudImageError(RuntimeError):
 
 
 def all_presets(settings: Settings) -> list[CloudImagePreset]:
-    """template_dir -> git-synced templates (template_repo_url) ->
+    """template_dirs -> git-synced templates (template_repo_url) ->
     bhyad.yaml overrides (settings.cloud_image_presets — see config.py,
     that field holds only the bhyad.yaml-sourced half), merged by id,
     later wins. No presets are hardcoded in Python — see templates/ at
-    the repo root for the ones bhyad ships with; point template_dir at
-    that path to get them. Deliberately not folded into Settings/
+    the repo root for the ones bhyad ships with; list that path in
+    template_dirs to get them. Deliberately not folded into Settings/
     get_settings() itself: that's @lru_cache'd for the process lifetime,
-    but both a template_dir edit and "Sync now" need to show up
+    but both a template_dirs edit and "Sync now" need to show up
     immediately, so both halves are read fresh from disk on every call —
     cheap (a handful of small YAML files), unlike settings' other
     one-time-at-startup work."""
