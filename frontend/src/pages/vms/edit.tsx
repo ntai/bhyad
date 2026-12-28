@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Edit, ListButton, RefreshButton, useForm } from "@refinedev/antd";
 import { useGo, useList, type HttpError } from "@refinedev/core";
 import {
@@ -32,7 +32,12 @@ import {
 import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
 import { canOperate } from "../../providers/auth";
-import { useDiskCopyJobs, useDiskCopyMutation } from "../../providers/disks";
+import {
+  useDiskCopyJobs,
+  useDiskCopyMutation,
+  useDiskImportJobs,
+  useDiskImportMutation,
+} from "../../providers/disks";
 import { useHostInfo } from "../../providers/host";
 import { useIsoFiles } from "../../providers/isos";
 import { useSwitches } from "../../providers/switches";
@@ -109,6 +114,8 @@ export function VmEditPage() {
   const { data: isoFiles } = useIsoFiles();
   const { data: copyJobs } = useDiskCopyJobs();
   const copyDisk = useDiskCopyMutation();
+  const { data: importJobs } = useDiskImportJobs();
+  const importDisk = useDiskImportMutation();
   const { data: switchList } = useSwitches();
   const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
 
@@ -128,6 +135,9 @@ export function VmEditPage() {
   const [diskForm] = Form.useForm<{ size: string; diskPath?: string }>();
   const [physicalDiskForm] = Form.useForm<{ device: string }>();
   const [existingDiskForm] = Form.useForm<{ path: string; is_cdrom?: boolean }>();
+  const [importDiskForm] = Form.useForm<{ source_path: string; filename?: string }>();
+  const [importingJobId, setImportingJobId] = useState<string>();
+  const attachedImportJobIds = useRef(new Set<string>());
   const [isoModalOpen, setIsoModalOpen] = useState(false);
   const [isoForm] = Form.useForm<{ iso_path: string; boot_first: boolean }>();
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
@@ -162,6 +172,30 @@ export function VmEditPage() {
   const networks = vm?.networks ?? [];
   const lastNetworkIndex = networks.length - 1;
   const guestCopyJobs = (copyJobs ?? []).filter((job) => job.guest_name === vm?.name);
+  const importingJob = importJobs?.find((j) => j.id === importingJobId);
+
+  // Import jobs aren't guest-scoped (see providers/disks.ts) — this tab
+  // just starts one with its destination set to this VM's own directory,
+  // then watches the shared job list for it to finish and attaches the
+  // resulting file as a new disk automatically, so "import" reads as one
+  // action here rather than two. attachedImportJobIds guards against
+  // calling attach twice for the same job if this effect re-runs before
+  // the mutation's onSuccess clears importingJobId.
+  useEffect(() => {
+    if (!vm || !importingJob || importingJob.status !== "done") return;
+    if (attachedImportJobIds.current.has(importingJob.id)) return;
+    attachedImportJobIds.current.add(importingJob.id);
+    attachExistingDisk.mutate(
+      { name: vm.name, path: importingJob.destination_path, isCdrom: false },
+      {
+        onSuccess: () => {
+          setAddDiskModalOpen(false);
+          setImportingJobId(undefined);
+          importDiskForm.resetFields();
+        },
+      },
+    );
+  }, [vm, importingJob, attachExistingDisk, importDiskForm]);
 
   return (
     <Edit
@@ -583,6 +617,74 @@ export function VmEditPage() {
                   </Form.Item>
                 </ModalActionForm>
               ),
+            },
+            {
+              key: "import",
+              label: "Import disk",
+              children:
+                importingJob && importingJob.status !== "error" ? (
+                  <Space direction="vertical" style={{ width: "100%" }}>
+                    <Typography.Text>
+                      {importingJob.status === "extracting"
+                        ? "Extracting disk from OVA…"
+                        : importingJob.status === "converting"
+                          ? "Converting to raw…"
+                          : "Attaching…"}
+                    </Typography.Text>
+                    <Button loading>Importing</Button>
+                  </Space>
+                ) : (
+                  <ModalActionForm
+                    form={importDiskForm}
+                    submitting={importDisk.isPending}
+                    submitText="Import"
+                    footer={
+                      <>
+                        {importingJob?.status === "error" && (
+                          <Alert
+                            type="error"
+                            showIcon
+                            style={{ marginBottom: 12 }}
+                            message="Import failed"
+                            description={importingJob.error}
+                          />
+                        )}
+                        <Typography.Text type="secondary">
+                          Converts a VMDK, VDI, or OVA (e.g. from ESXi or VirtualBox) to the raw
+                          format bhyve needs, saved into this VM&apos;s own directory
+                          ({vmConfigDir}), then attaches it as a new disk automatically — no
+                          separate attach step. Migrating a Linux guest this way still needs
+                          fixing up on boot (device names change) — attach a rescue ISO with
+                          &quot;Boot from this ISO first&quot; under Attach ISO. Windows guests
+                          aren&apos;t supported. An OVA with more than one disk isn&apos;t
+                          supported either — extract and import the one you want directly instead.
+                        </Typography.Text>
+                      </>
+                    }
+                    onFinish={({ source_path, filename }) => {
+                      if (!vm || !vmConfigDir) return;
+                      importDisk.mutate(
+                        { source_path, destination_directory: vmConfigDir, filename },
+                        { onSuccess: (job) => setImportingJobId(job.id) },
+                      );
+                    }}
+                  >
+                    <Form.Item
+                      label="Source file"
+                      name="source_path"
+                      rules={[{ required: true, message: "pick a .vmdk, .vdi, or .ova file" }]}
+                    >
+                      <DirectoryPicker pickFiles placeholder="Pick a .vmdk, .vdi, or .ova file" />
+                    </Form.Item>
+                    <Form.Item
+                      label="Filename"
+                      name="filename"
+                      tooltip="Defaults to the source file's own name, with a .raw extension."
+                    >
+                      <Input placeholder="disk1.raw" />
+                    </Form.Item>
+                  </ModalActionForm>
+                ),
             },
           ]}
         />
