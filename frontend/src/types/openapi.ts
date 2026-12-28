@@ -727,6 +727,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/disks/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Disk */
+        post: operations["import_disk_api_disks_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/disks/import-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Import Jobs */
+        get: operations["get_import_jobs_api_disks_import_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -1064,6 +1098,28 @@ export interface components {
             rotational: boolean | null;
             /** Used By */
             used_by: string[];
+        };
+        /** DiskImportJobOut */
+        DiskImportJobOut: {
+            /** Id */
+            id: string;
+            /** Source Path */
+            source_path: string;
+            /** Destination Path */
+            destination_path: string;
+            /** Status */
+            status: string;
+            /** Error */
+            error: string | null;
+        };
+        /** DiskImportRequest */
+        DiskImportRequest: {
+            /** Source Path */
+            source_path: string;
+            /** Destination Directory */
+            destination_directory: string;
+            /** Filename */
+            filename?: string | null;
         };
         /** DiskOut */
         DiskOut: {
@@ -2827,6 +2883,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiskCopyJobOut"][];
+                };
+            };
+        };
+    };
+    import_disk_api_disks_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiskImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskImportJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_import_jobs_api_disks_import_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskImportJobOut"][];
                 };
             };
         };

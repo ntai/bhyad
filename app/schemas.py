@@ -242,6 +242,30 @@ class DiskCopyJobOut(BaseModel):
         )
 
 
+class DiskImportRequest(BaseModel):
+    source_path: str
+    destination_directory: str
+    filename: str | None = None
+
+
+class DiskImportJobOut(BaseModel):
+    id: str
+    source_path: str
+    destination_path: str
+    status: str
+    error: str | None
+
+    @classmethod
+    def from_job(cls, job) -> DiskImportJobOut:
+        return cls(
+            id=job.id,
+            source_path=job.source_path,
+            destination_path=job.destination_path,
+            status=job.status,
+            error=job.error,
+        )
+
+
 class CloudImagePresetOut(BaseModel):
     id: str
     label: str

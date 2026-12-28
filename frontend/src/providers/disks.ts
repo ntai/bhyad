@@ -44,3 +44,37 @@ export function useDiskCopyMutation() {
     onError,
   });
 }
+
+type ImportJob = { status: string };
+
+export function useDiskImportJobs() {
+  return useQuery({
+    queryKey: ["disk-import-jobs"],
+    queryFn: async () => unwrap(await apiClient.GET("/api/disks/import-jobs")),
+    // Same reasoning as useDiskCopyJobs — a VMDK/OVA conversion can take a
+    // while on a large disk, so keep polling only while one's in flight.
+    refetchInterval: (query) => {
+      const jobs = query.state.data as ImportJob[] | undefined;
+      const active = jobs?.some(
+        (j) => j.status === "pending" || j.status === "extracting" || j.status === "converting",
+      );
+      return active ? 3000 : false;
+    },
+  });
+}
+
+export function useDiskImportMutation() {
+  const qc = useQueryClient();
+  const { message } = AntdApp.useApp();
+  const onError = (err: unknown) => message.error(errorDetail(err));
+
+  return useMutation({
+    mutationFn: async (vars: {
+      source_path: string;
+      destination_directory: string;
+      filename?: string;
+    }) => unwrap(await apiClient.POST("/api/disks/import", { body: vars })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["disk-import-jobs"] }),
+    onError,
+  });
+}

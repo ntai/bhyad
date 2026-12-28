@@ -15,7 +15,13 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { DeleteOutlined, DownloadOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
+import {
+  DeleteOutlined,
+  DownloadOutlined,
+  ImportOutlined,
+  PlusOutlined,
+  UploadOutlined,
+} from "@ant-design/icons";
 import {
   useIsoDirectories,
   useIsoFiles,
@@ -23,10 +29,12 @@ import {
   useIsoMutations,
   usePxeIsos,
 } from "../../providers/isos";
+import { useDiskImportJobs, useDiskImportMutation } from "../../providers/disks";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
 import { useHostInfo, useZfsDatasets } from "../../providers/host";
 import { canOperate } from "../../providers/auth";
 import { formatBytes } from "../../utils/format";
+import { DirectoryPicker } from "../../components/directory-picker";
 
 const BUS_COLORS: Record<string, string> = {
   nvme: "purple",
@@ -62,11 +70,19 @@ export function IsoLibrary() {
   const { data: jobs } = useDownloadJobs();
   const { addDirectory, removeDirectory, upload, startDownload } = useIsoMutations();
   const { data: pxeIsos } = usePxeIsos();
+  const { data: importJobs } = useDiskImportJobs();
+  const importDisk = useDiskImportMutation();
 
   const [newDirectory, setNewDirectory] = useState("");
   const [uploadDirectory, setUploadDirectory] = useState<string>();
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [downloadForm] = Form.useForm<{ url: string; directory: string; filename: string }>();
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importForm] = Form.useForm<{
+    source_path: string;
+    destination_directory: string;
+    filename?: string;
+  }>();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -326,6 +342,43 @@ export function IsoLibrary() {
               </>
             ),
           },
+          {
+            key: "disk-import",
+            label: "Import VM disk",
+            children: (
+              <>
+                <Typography.Paragraph type="secondary">
+                  Migrating a Linux VM off ESXi or VirtualBox is more of a migration than a
+                  straight import. On the origin VM, first switch <code>/etc/fstab</code> to
+                  UUID/LABEL-based mounts and make sure virtio kernel modules are in its
+                  initramfs — device names (e.g. <code>/dev/sda</code>) won&apos;t carry over.
+                  Then import its disk below (VMDK, VDI, or an OVA — converted to the raw format
+                  bhyve needs), create a new VM here with it as an existing disk, attach a
+                  rescue ISO with &quot;Boot from this ISO first&quot; on the VM&apos;s Edit
+                  page to fix up anything that still refers to the old device names, then detach
+                  the rescue ISO and boot normally. Windows guests aren&apos;t supported.
+                </Typography.Paragraph>
+                {operator && (
+                  <Button icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                    Import disk
+                  </Button>
+                )}
+                {(importJobs?.length ?? 0) > 0 && (
+                  <>
+                    <Typography.Title level={5} style={{ marginTop: 32 }}>
+                      Imports
+                    </Typography.Title>
+                    <Table dataSource={importJobs} rowKey="id" pagination={false} size="small">
+                      <Table.Column dataIndex="source_path" title="Source" ellipsis />
+                      <Table.Column dataIndex="destination_path" title="Destination" ellipsis />
+                      <Table.Column dataIndex="status" title="Status" />
+                      <Table.Column dataIndex="error" title="Error" ellipsis />
+                    </Table>
+                  </>
+                )}
+              </>
+            ),
+          },
         ]}
       />
 
@@ -359,6 +412,49 @@ export function IsoLibrary() {
         <Typography.Text type="secondary">
           Runs as a background job on the server — large ISOs can take a while; progress shows up in
           the Downloads table{hasActiveJob(jobs) ? " (polling every 3s)" : ""}.
+        </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Import a VM disk"
+        open={importModalOpen}
+        onCancel={() => setImportModalOpen(false)}
+        okText="Start import"
+        okButtonProps={{ loading: importDisk.isPending }}
+        onOk={async () => {
+          const values = await importForm.validateFields();
+          importDisk.mutate(values, {
+            onSuccess: () => {
+              setImportModalOpen(false);
+              importForm.resetFields();
+            },
+          });
+        }}
+      >
+        <Form form={importForm} layout="vertical">
+          <Form.Item
+            label="Source file"
+            name="source_path"
+            rules={[{ required: true, message: "pick a .vmdk, .vdi, or .ova file" }]}
+          >
+            <DirectoryPicker pickFiles placeholder="Pick a .vmdk, .vdi, or .ova file" />
+          </Form.Item>
+          <Form.Item
+            label="Destination directory"
+            name="destination_directory"
+            rules={[{ required: true }]}
+            tooltip="Any existing directory on the host — e.g. where you'll create the new VM."
+          >
+            <DirectoryPicker placeholder="Where to put the converted disk" />
+          </Form.Item>
+          <Form.Item label="Filename" name="filename" tooltip="Defaults to the source file's own name, with a .raw extension.">
+            <Input placeholder="imported.raw" />
+          </Form.Item>
+        </Form>
+        <Typography.Text type="secondary">
+          Runs as a background job — large disks can take a while; progress shows up in the
+          Imports table above. An OVA with more than one disk isn&apos;t supported — extract and
+          import the one you want directly instead.
         </Typography.Text>
       </Modal>
     </List>
