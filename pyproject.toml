@@ -2,7 +2,7 @@
 name = "bhyad"
 version = "0.1.0"
 description = "Lightweight FastAPI management API for bhyve VMs managed by vm-bhyve"
-requires-python = ">=3.15"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
