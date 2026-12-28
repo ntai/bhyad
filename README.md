@@ -1,5 +1,8 @@
 # bhyad
 
+<img width="1121" height="471" alt="image" src="https://github.com/user-attachments/assets/7f79eaaa-9c25-4cee-9eb5-ec9897bbe084" />
+
+
 A FastAPI service for managing `bhyve` VMs on FreeBSD. It drives `bhyve`
 directly (boot firmware, disks, network taps/bridges, process lifecycle)
 instead of shelling out to the `vm` command — a guest's config is a row in
