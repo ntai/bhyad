@@ -333,7 +333,7 @@ export function VmEditPage() {
         />
         <Table.Column
           title="Actions"
-          width={60}
+          width={90}
           render={(_, disk: VmDetail["disks"][number]) => {
             const canDetach = disk.index === lastDiskIndex || !running;
             const blockedTitle = canDetach
