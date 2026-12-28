@@ -1,0 +1,18 @@
+[
+{ type: install
+  message: <<EOM
+bhyad is installed but not yet configured:
+
+1. Copy %%PREFIX%%/etc/bhyad/bhyad.yaml.sample to
+   %%PREFIX%%/etc/bhyad/bhyad.yaml, fill in the database/Keycloak
+   values, and `chmod 600` it (it holds the database password in
+   plaintext). See the "Configuration" section of
+   https://github.com/ntai/bhyad for the full key reference.
+2. A reachable Postgres database and Keycloak instance are both
+   required — bhyad fails fast at startup if either is missing.
+3. Enable and start the service:
+       sysrc bhyad_enable=YES
+       service bhyad start
+EOM
+}
+]

@@ -1,0 +1,53 @@
+#!/bin/sh
+#
+# bhyad: FastAPI management service for bhyve VMs. Unlike most
+# USE_RC_SUBR daemons this runs as root, not a dedicated user — it
+# shells out to bhyve/ifconfig/mdconfig directly, which need root.
+#
+# PROVIDE: bhyad
+# REQUIRE: DAEMON NETWORKING postgresql
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="bhyad"
+desc="bhyad bhyve VM management API"
+rcvar="bhyad_enable"
+
+load_rc_config "$name"
+
+: ${bhyad_enable:="NO"}
+: ${bhyad_host:="127.0.0.1"}
+: ${bhyad_port:="8000"}
+
+pidfile="/var/run/${name}.pid"
+bhyad_log="/var/log/${name}.log"
+bhyad_python="%%PYTHON_CMD%%"
+
+command="/usr/sbin/daemon"
+start_precmd="bhyad_prestart"
+stop_postcmd="bhyad_poststop"
+command_args="-f -r -P ${pidfile} -o ${bhyad_log} -t ${name} ${bhyad_python} -m uvicorn app.main:app --host ${bhyad_host} --port ${bhyad_port}"
+
+bhyad_prestart()
+{
+	# Starting the autostart guests can take a while (each one shells out
+	# to bhyve/ifconfig in turn) — run it in the background so it doesn't
+	# hold up the rest of boot, same as vm-bhyve's own `vm startall`.
+	"${bhyad_python}" -m app.cli autostart >>"${bhyad_log}" 2>&1 &
+}
+
+bhyad_poststop()
+{
+	# Guests are long-lived bhyve processes independent of this API
+	# service — stopping/restarting bhyad itself must never touch them.
+	# Only actually power them off when this is a real host shutdown:
+	# rc.shutdown invokes every "KEYWORD: shutdown" script as "faststop"
+	# (see /etc/rc.shutdown), and rc.subr sets rc_fast=yes for that
+	# specific case (see /etc/rc.subr) — a plain `service bhyad
+	# stop`/`restart` leaves rc_fast unset, so it skips this.
+	[ -n "$rc_fast" ] || return 0
+	"${bhyad_python}" -m app.cli stopall >>"${bhyad_log}" 2>&1
+}
+
+run_rc_command "$1"

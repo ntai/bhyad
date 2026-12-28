@@ -1,0 +1,9 @@
+bhyad is a FastAPI service for managing bhyve VMs on FreeBSD. It drives
+bhyve directly (boot firmware, disks, network taps/bridges, process
+lifecycle) instead of shelling out to the vm(8) command from vm-bhyve —
+a guest's config is a row in bhyad's own Postgres database, not a .conf
+file. Access is controlled with OAuth2 bearer tokens issued by Keycloak.
+
+It can import an existing vm-bhyve-managed guest's .conf into the
+database as a one-time transition step, but doesn't otherwise track
+vm-bhyve's on-disk format or behavior going forward.
