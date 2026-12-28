@@ -328,7 +328,7 @@ export function VmEditPage() {
         <Table.Column
           dataIndex="size_bytes"
           title="Size"
-          width={80}
+          width={96}
           render={(v: number | null) => (v ? formatBytes(v) : "-")}
         />
         <Table.Column
