@@ -17,10 +17,10 @@ forward.
 
 ## Requirements
 
-- FreeBSD, with at least one existing switch (`vm switch create ...`) if
-  your guests use networking. A plain directory or `zfs:pool/dataset` works
-  as a datastore; it only needs to already be `vm-bhyve`-shaped if you're
-  migrating existing guests off of it (see below).
+- FreeBSD. A plain directory or `zfs:pool/dataset` works as a datastore —
+  bhyad can create its own switches (`/api/switches`), so there's no need
+  for one to already exist; it only needs to already be `vm-bhyve`-shaped
+  if you're migrating existing guests off of it (see below).
 - Python >= 3.15 on `PATH` (e.g. `pkg install python315`), plus `poetry`.
 - A reachable Postgres database — this is where every guest's config
   actually lives (see [Configuration](#configuration) below for the
