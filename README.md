@@ -154,6 +154,17 @@ reading config from `/usr/local/etc/bhyad/bhyad.yaml` (or wherever
 Interactive API docs (with a working OAuth2 "Authorize" button wired to your
 Keycloak's authorization/token endpoints) are at `/docs`.
 
+bhyad also serves the frontend itself, directly — `app/main.py` has a catch-all route that
+serves whatever's in `app/static/` (falling back to `index.html` for client-side SPA routes),
+gated on that directory actually existing. It's a pre-built copy of `frontend/dist/`, committed
+to the repo rather than built at install time, since there's no Node/npm build step available in
+a FreeBSD port build (see `deploy/freebsd/README.md`); `pyproject.toml`'s `include` bundles it
+into the installed package automatically either way. Production on `bhyad.home.cleanwinner.com`
+still uses nginx to serve `frontend/dist/` and reverse-proxy `/api/` instead — nginx intercepts
+every request before it would reach this route, so the two don't conflict — but a bare install
+with nothing in front of it (e.g. a fresh FreeBSD port install with no nginx set up) now works
+out of the box on `:8000` alone.
+
 ## Running as a daemon
 
 In production bhyad runs under its own rc.d service. The source of truth

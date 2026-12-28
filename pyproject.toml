@@ -16,6 +16,11 @@ dependencies = [
 
 [tool.poetry]
 packages = [{ include = "app" }]
+# The pre-built frontend (frontend/dist/, copied here — see
+# deploy/freebsd/README.md) — bundled as package data so every install
+# path (poetry venv, plain `pip install .`, the FreeBSD port's pep517
+# build) ships it automatically, with app/main.py serving it directly.
+include = ["app/static/**/*"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8.3"

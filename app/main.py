@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from . import keycloak_admin
 from .api.disks import router as disks_router
@@ -80,3 +82,33 @@ except template_repo.TemplateRepoError as exc:
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# The pre-built frontend (see pyproject.toml's `include` and
+# deploy/freebsd/README.md) — gated on the directory actually existing
+# so a dev checkout that never ran the frontend build just doesn't
+# register this route at all, same "hidden if unconfigured" pattern as
+# smtp/keycloak_admin/template_dir, just keyed off a packaged directory
+# rather than a config value. Registered last so every literal route
+# and /api/*-prefixed router above always wins over this catch-all
+# (Starlette matches routes in registration order).
+_STATIC_DIR = Path(__file__).parent / "static"
+
+if _STATIC_DIR.is_dir():
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str) -> FileResponse:
+        # Don't let a bad /api/... path quietly 200 with the SPA shell —
+        # only fall back to index.html for things that are actually
+        # frontend routes, same as nginx's own try_files does for the
+        # manually-deployed pharaoh setup.
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404)
+        # full_path is unsanitized user input — resolve and confirm it's
+        # still inside _STATIC_DIR before treating it as a real file, so
+        # a crafted "../../etc/passwd"-style path can't escape the
+        # static directory instead of just falling back to index.html.
+        candidate = (_STATIC_DIR / full_path).resolve()
+        if candidate.is_relative_to(_STATIC_DIR.resolve()) and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIR / "index.html")
