@@ -26,7 +26,7 @@ class UserRecord:
     username: str
     email: str | None
     enabled: bool
-    role: str | None  # "viewer" | "operator" | None
+    has_access: bool  # carries settings.role_operator — the only role now
 
 
 def _require_configured(settings: Settings) -> None:
@@ -94,24 +94,11 @@ def list_users(settings: Settings) -> list[UserRecord]:
         users_resp.raise_for_status()
         users = users_resp.json()
 
-        viewer_resp = client.get(
-            _admin_url(settings, f"/roles/{settings.role_viewer}/users"), params={"max": 1000}
-        )
-        viewer_resp.raise_for_status()
-        viewer_ids = {u["id"] for u in viewer_resp.json()}
-
         operator_resp = client.get(
             _admin_url(settings, f"/roles/{settings.role_operator}/users"), params={"max": 1000}
         )
         operator_resp.raise_for_status()
         operator_ids = {u["id"] for u in operator_resp.json()}
-
-    def role_for(user_id: str) -> str | None:
-        if user_id in operator_ids:
-            return "operator"
-        if user_id in viewer_ids:
-            return "viewer"
-        return None
 
     return [
         UserRecord(
@@ -119,15 +106,14 @@ def list_users(settings: Settings) -> list[UserRecord]:
             username=u["username"],
             email=u.get("email"),
             enabled=u.get("enabled", True),
-            role=role_for(u["id"]),
+            has_access=u["id"] in operator_ids,
         )
         for u in users
     ]
 
 
-def create_user(settings: Settings, *, username: str, email: str, role: str) -> UserRecord:
+def create_user(settings: Settings, *, username: str, email: str) -> UserRecord:
     _require_configured(settings)
-    role_name = settings.role_operator if role == "operator" else settings.role_viewer
     with _admin_client(settings) as client:
         create_resp = client.post(
             _admin_url(settings, "/users"),
@@ -153,7 +139,7 @@ def create_user(settings: Settings, *, username: str, email: str, role: str) -> 
         create_resp.raise_for_status()
         user_id = create_resp.headers["Location"].rsplit("/", 1)[-1]
 
-        role_repr = _role_repr(client, settings, role_name)
+        role_repr = _role_repr(client, settings, settings.role_operator)
         client.post(
             _admin_url(settings, f"/users/{user_id}/role-mappings/realm"), json=[role_repr]
         ).raise_for_status()
@@ -163,25 +149,23 @@ def create_user(settings: Settings, *, username: str, email: str, role: str) -> 
             json=["UPDATE_PASSWORD"],
         ).raise_for_status()
 
-    return UserRecord(id=user_id, username=username, email=email, enabled=True, role=role)
+    return UserRecord(id=user_id, username=username, email=email, enabled=True, has_access=True)
 
 
-def set_role(settings: Settings, user_id: str, role: str) -> None:
+def set_access(settings: Settings, user_id: str, has_access: bool) -> None:
     _require_configured(settings)
-    target_role_name = settings.role_operator if role == "operator" else settings.role_viewer
-    other_role_name = settings.role_viewer if role == "operator" else settings.role_operator
     with _admin_client(settings) as client:
-        other_repr = _role_repr(client, settings, other_role_name)
-        client.request(
-            "DELETE",
-            _admin_url(settings, f"/users/{user_id}/role-mappings/realm"),
-            json=[other_repr],
-        ).raise_for_status()
-
-        target_repr = _role_repr(client, settings, target_role_name)
-        client.post(
-            _admin_url(settings, f"/users/{user_id}/role-mappings/realm"), json=[target_repr]
-        ).raise_for_status()
+        role_repr = _role_repr(client, settings, settings.role_operator)
+        if has_access:
+            client.post(
+                _admin_url(settings, f"/users/{user_id}/role-mappings/realm"), json=[role_repr]
+            ).raise_for_status()
+        else:
+            client.request(
+                "DELETE",
+                _admin_url(settings, f"/users/{user_id}/role-mappings/realm"),
+                json=[role_repr],
+            ).raise_for_status()
 
 
 def send_reset_email(settings: Settings, user_id: str) -> None:

@@ -6,7 +6,6 @@ import type { components } from "../../types/openapi";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 import { useVmAction } from "../../providers/actions";
-import { canOperate } from "../../providers/auth";
 import { LocateIpButton } from "../../components/locate-ip-button";
 
 type VmDetail = components["schemas"]["VmDetail"];
@@ -20,7 +19,6 @@ export function VmShow() {
   });
   const vm = query.data?.data;
   const { start, stop, poweroff, restart } = useVmAction();
-  const operator = canOperate();
 
   const otherConfig = Object.fromEntries(
     Object.entries(vm?.config ?? {}).filter(([key]) => !/^(disk|network)\d+_/.test(key)),
@@ -34,7 +32,7 @@ export function VmShow() {
         <>
           {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
           {refreshButtonProps && <RefreshButton {...refreshButtonProps} />}
-          {operator && editButtonProps && <EditButton {...editButtonProps} />}
+          {editButtonProps && <EditButton {...editButtonProps} />}
         </>
       )}
     >
@@ -45,21 +43,21 @@ export function VmShow() {
         <Descriptions.Item label="Status">
           <Space>
             <Tag color={vm?.status === "running" ? "green" : "default"}>{vm?.status}</Tag>
-            {operator && vm?.status === "stopped" && (
+            {vm?.status === "stopped" && (
               <Popconfirm title={`Start ${vm.name}?`} onConfirm={() => start.mutate(vm.name)}>
                 <Button size="small" icon={<PlayCircleOutlined />} loading={start.isPending}>
                   Start
                 </Button>
               </Popconfirm>
             )}
-            {operator && vm?.status === "running" && (
+            {vm?.status === "running" && (
               <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
                 <Button size="small" danger icon={<StopOutlined />} loading={stop.isPending}>
                   Stop
                 </Button>
               </Popconfirm>
             )}
-            {operator && vm?.status === "running" && (
+            {vm?.status === "running" && (
               <Popconfirm
                 title={`Restart ${vm.name}?`}
                 description="Graceful ACPI shutdown, then starts back up."
@@ -70,7 +68,7 @@ export function VmShow() {
                 </Button>
               </Popconfirm>
             )}
-            {operator && vm?.status === "running" && (
+            {vm?.status === "running" && (
               <Popconfirm
                 title={`Hard power off ${vm.name}?`}
                 description="Bypasses the guest entirely — use only if Stop doesn't work."
@@ -122,11 +120,9 @@ export function VmShow() {
           render={(v: number | null) => (v ? formatBytes(v) : "-")}
         />
       </Table>
-      {operator && (
-        <Typography.Text type="secondary">
-          Add/remove disks from the Edit page.
-        </Typography.Text>
-      )}
+      <Typography.Text type="secondary">
+        Add/remove disks from the Edit page.
+      </Typography.Text>
 
       <Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
         Networks

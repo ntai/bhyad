@@ -41,6 +41,7 @@ def test_frontend_config_derives_from_keycloak_issuer():
     resp = client.get("/api/frontend-config")
     assert resp.status_code == 200
     assert resp.json() == {
+        "auth_backend": "keycloak",
         "keycloak_url": "https://kc.test",
         "keycloak_realm": "bhyad",
         "keycloak_client_id": "bhyad-frontend",

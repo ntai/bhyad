@@ -84,9 +84,47 @@ def test_get_settings_defaults_roles_and_cors(isolated_config):
         "database:\n" + _SQLITE_URL_LINE
     )
     settings = config.get_settings()
-    assert settings.role_viewer == "vm-viewer"
+    assert settings.auth_backend == "keycloak"
     assert settings.role_operator == "vm-operator"
     assert settings.cors_origins == ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
+def test_get_settings_local_backend_requires_secret(isolated_config):
+    isolated_config("auth:\n  backend: local\ndatabase:\n" + _SQLITE_URL_LINE)
+    with pytest.raises(RuntimeError, match="auth.secret"):
+        config.get_settings()
+
+
+def test_get_settings_local_backend_defaults(isolated_config):
+    isolated_config(
+        "auth:\n  backend: local\n  secret: test-secret\ndatabase:\n" + _SQLITE_URL_LINE
+    )
+    settings = config.get_settings()
+    assert settings.auth_backend == "local"
+    assert settings.keycloak_issuer is None
+    assert settings.local_auth_secret == "test-secret"
+    assert settings.local_auth_group == "bhyad"
+    assert settings.local_auth_pam_service == "login"
+
+
+def test_get_settings_local_backend_custom_group_and_service(isolated_config):
+    isolated_config(
+        "auth:\n"
+        "  backend: local\n"
+        "  secret: test-secret\n"
+        "  group: custom-group\n"
+        "  pam_service: custom-service\n"
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    settings = config.get_settings()
+    assert settings.local_auth_group == "custom-group"
+    assert settings.local_auth_pam_service == "custom-service"
+
+
+def test_get_settings_rejects_unknown_auth_backend(isolated_config):
+    isolated_config("auth:\n  backend: bogus\ndatabase:\n" + _SQLITE_URL_LINE)
+    with pytest.raises(RuntimeError, match="auth.backend"):
+        config.get_settings()
 
 
 def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
@@ -141,7 +179,6 @@ def test_get_settings_reads_full_config(isolated_config):
     )
     settings = config.get_settings()
     assert settings.keycloak_jwks_url == "https://kc.test/custom-jwks"
-    assert settings.role_viewer == "custom-viewer"
     assert settings.role_operator == "custom-operator"
     assert settings.cors_origins == ["https://example.com"]
 

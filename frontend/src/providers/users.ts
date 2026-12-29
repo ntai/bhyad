@@ -29,12 +29,12 @@ export function useUserMutations() {
     onError,
   });
 
-  const setRole = useMutation({
-    mutationFn: async ({ id, role }: { id: string; role: "viewer" | "operator" }) =>
+  const setAccess = useMutation({
+    mutationFn: async ({ id, hasAccess }: { id: string; hasAccess: boolean }) =>
       unwrap(
         await apiClient.PATCH("/api/users/{user_id}", {
           params: { path: { user_id: id } },
-          body: { role },
+          body: { has_access: hasAccess },
         }),
       ),
     onSuccess: invalidate,
@@ -61,5 +61,5 @@ export function useUserMutations() {
     onError,
   });
 
-  return { create, setRole, resetPassword, destroy };
+  return { create, setAccess, resetPassword, destroy };
 }

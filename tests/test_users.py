@@ -44,7 +44,7 @@ def test_api_list_create_update_delete(monkeypatch):
 
     records = [
         keycloak_admin.UserRecord(
-            id="u1", username="alice", email="alice@example.com", enabled=True, role="viewer"
+            id="u1", username="alice", email="alice@example.com", enabled=True, has_access=False
         )
     ]
     monkeypatch.setattr(keycloak_admin, "list_users", lambda settings: records)
@@ -52,11 +52,11 @@ def test_api_list_create_update_delete(monkeypatch):
     resp = client.get("/api/users", headers=_headers(["vm-operator"]))
     assert resp.status_code == 200
     assert resp.json() == [
-        {"id": "u1", "username": "alice", "email": "alice@example.com", "enabled": True, "role": "viewer"}
+        {"id": "u1", "username": "alice", "email": "alice@example.com", "enabled": True, "has_access": False}
     ]
 
     created = keycloak_admin.UserRecord(
-        id="u2", username="bob", email="bob@example.com", enabled=True, role="operator"
+        id="u2", username="bob", email="bob@example.com", enabled=True, has_access=True
     )
     create_calls = []
     monkeypatch.setattr(
@@ -66,25 +66,25 @@ def test_api_list_create_update_delete(monkeypatch):
     )
     resp = client.post(
         "/api/users",
-        json={"username": "bob", "email": "bob@example.com", "role": "operator"},
+        json={"username": "bob", "email": "bob@example.com"},
         headers=_headers(["vm-operator"]),
     )
     assert resp.status_code == 201
     assert resp.json()["username"] == "bob"
-    assert create_calls == [{"username": "bob", "email": "bob@example.com", "role": "operator"}]
+    assert create_calls == [{"username": "bob", "email": "bob@example.com"}]
 
-    set_role_calls = []
+    set_access_calls = []
     monkeypatch.setattr(
         keycloak_admin,
-        "set_role",
-        lambda settings, user_id, role: set_role_calls.append((user_id, role)),
+        "set_access",
+        lambda settings, user_id, has_access: set_access_calls.append((user_id, has_access)),
     )
     monkeypatch.setattr(keycloak_admin, "list_users", lambda settings: [created])
     resp = client.patch(
-        "/api/users/u2", json={"role": "operator"}, headers=_headers(["vm-operator"])
+        "/api/users/u2", json={"has_access": True}, headers=_headers(["vm-operator"])
     )
     assert resp.status_code == 200
-    assert set_role_calls == [("u2", "operator")]
+    assert set_access_calls == [("u2", True)]
 
     reset_calls = []
     monkeypatch.setattr(
@@ -114,7 +114,7 @@ def test_api_maps_keycloak_admin_error_to_409(monkeypatch):
 
     resp = client.post(
         "/api/users",
-        json={"username": "bob", "email": "bob@example.com", "role": "viewer"},
+        json={"username": "bob", "email": "bob@example.com"},
         headers=_headers(["vm-operator"]),
     )
     assert resp.status_code == 409
@@ -153,9 +153,7 @@ def test_create_user_distinguishes_email_conflict_from_username_conflict(monkeyp
     monkeypatch.setattr(keycloak_admin, "_admin_client", lambda settings: fake_client)
 
     with pytest.raises(keycloak_admin.KeycloakAdminError, match="email 'taken@example.com'"):
-        keycloak_admin.create_user(
-            _configured_settings(), username="admin", email="taken@example.com", role="viewer"
-        )
+        keycloak_admin.create_user(_configured_settings(), username="admin", email="taken@example.com")
 
 
 def test_create_user_reports_username_conflict(monkeypatch):
@@ -163,6 +161,4 @@ def test_create_user_reports_username_conflict(monkeypatch):
     monkeypatch.setattr(keycloak_admin, "_admin_client", lambda settings: fake_client)
 
     with pytest.raises(keycloak_admin.KeycloakAdminError, match="user 'bob' already exists"):
-        keycloak_admin.create_user(
-            _configured_settings(), username="bob", email="new@example.com", role="viewer"
-        )
+        keycloak_admin.create_user(_configured_settings(), username="bob", email="new@example.com")

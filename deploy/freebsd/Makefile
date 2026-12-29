@@ -7,7 +7,7 @@
 # so pkg actually notices there's an update.
 PORTNAME=	bhyad
 PORTVERSION=	0.1.0
-PORTREVISION=	6
+PORTREVISION=	7
 CATEGORIES=	sysutils
 
 MAINTAINER=	naoyukitai@gmail.com
@@ -37,6 +37,7 @@ RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}fastapi>=0.115:www/py-fastapi@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}ruamel.yaml>=0.19.1:devel/py-ruamel.yaml@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}cryptography>0:security/py-cryptography@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}pydantic2>0:devel/py-pydantic2@${PY_FLAVOR} \
+		${PYTHON_PKGNAMEPREFIX}python-pam>0:security/py-python-pam@${PY_FLAVOR} \
 		qemu-img:emulators/qemu \
 		mkisofs:sysutils/cdrtools \
 		git:devel/git \
@@ -63,6 +64,15 @@ USE_GITHUB=	yes
 USE_PYTHON=	pep517 autoplist
 USE_RC_SUBR=	bhyad
 
+# Not a service account (see the "Runs as root" note below) — this is
+# the login/access gate for the local PAM auth backend (app/auth_local.py):
+# membership in it is all bhyad.yaml's auth.backend: local checks before
+# issuing a session. bsd.port.mk creates/removes it automatically via
+# pkg's own group-provisioning metadata; a human still has to add their
+# own account to it by hand afterward (pw groupmod bhyad -m <user>) — the
+# port can't know who that should be.
+GROUPS=		bhyad
+
 GH_ACCOUNT=	ntai
 GH_PROJECT=	bhyad
 GH_TAGNAME=	9f3cc0467442aee7434716fc64ecc3c636fcb976
@@ -71,7 +81,8 @@ NO_ARCH=	yes
 
 # Runs as root (same as the manual deploy/rc.d/bhyad install this port
 # replaces) — it shells out to bhyve/ifconfig/mdconfig directly, which
-# need root, so there's no dedicated service user/group to create.
+# need root, so there's no dedicated *service* user/group to create
+# (GROUPS=bhyad above is for login access control, not execution).
 
 # USE_RC_SUBR substitutes the standard tokens (%%PREFIX%% etc.) into
 # files/bhyad.in automatically, but %%PYTHON_CMD%% isn't one of those —

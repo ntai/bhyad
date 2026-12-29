@@ -17,13 +17,11 @@ import {
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { useSwitches, useSwitchMutations } from "../../providers/switches";
 import { useHostInfo } from "../../providers/host";
-import { canOperate } from "../../providers/auth";
 import type { components } from "../../types/openapi";
 
 type Switch = components["schemas"]["SwitchOut"];
 
 export function SwitchList() {
-  const operator = canOperate();
   const { data: switches } = useSwitches();
   const { data: host } = useHostInfo();
   const { create, destroy, addPort, removePort } = useSwitchMutations();
@@ -40,11 +38,9 @@ export function SwitchList() {
     <List
       title="Switches"
       headerButtons={
-        operator ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-            Create switch
-          </Button>
-        ) : null
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+          Create switch
+        </Button>
       }
     >
       <Table
@@ -58,7 +54,7 @@ export function SwitchList() {
                 {sw.ports.map((port) => (
                   <Tag
                     key={port}
-                    closable={operator}
+                    closable
                     onClose={(e) => {
                       e.preventDefault();
                       removePort.mutate({ name: sw.name, port });
@@ -69,38 +65,36 @@ export function SwitchList() {
                 ))}
                 {sw.ports.length === 0 && <Typography.Text type="secondary">No ports</Typography.Text>}
               </Space>
-              {operator && (
-                <Space>
-                  <Select
-                    size="small"
-                    style={{ width: 220 }}
-                    placeholder={
-                      availableInterfaces.length ? "Pick an interface" : "No unused interfaces found"
-                    }
-                    value={newPort[sw.name] || undefined}
-                    onChange={(value) => setNewPort({ ...newPort, [sw.name]: value })}
-                    options={availableInterfaces.map((i) => ({
-                      value: i.name,
-                      label: i.mac ? `${i.name} (${i.mac})` : i.name,
-                    }))}
-                  />
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined />}
-                    loading={addPort.isPending && addPort.variables?.name === sw.name}
-                    onClick={() => {
-                      const port = newPort[sw.name];
-                      if (!port) return;
-                      addPort.mutate(
-                        { name: sw.name, port },
-                        { onSuccess: () => setNewPort({ ...newPort, [sw.name]: "" }) },
-                      );
-                    }}
-                  >
-                    Add port
-                  </Button>
-                </Space>
-              )}
+              <Space>
+                <Select
+                  size="small"
+                  style={{ width: 220 }}
+                  placeholder={
+                    availableInterfaces.length ? "Pick an interface" : "No unused interfaces found"
+                  }
+                  value={newPort[sw.name] || undefined}
+                  onChange={(value) => setNewPort({ ...newPort, [sw.name]: value })}
+                  options={availableInterfaces.map((i) => ({
+                    value: i.name,
+                    label: i.mac ? `${i.name} (${i.mac})` : i.name,
+                  }))}
+                />
+                <Button
+                  size="small"
+                  icon={<PlusOutlined />}
+                  loading={addPort.isPending && addPort.variables?.name === sw.name}
+                  onClick={() => {
+                    const port = newPort[sw.name];
+                    if (!port) return;
+                    addPort.mutate(
+                      { name: sw.name, port },
+                      { onSuccess: () => setNewPort({ ...newPort, [sw.name]: "" }) },
+                    );
+                  }}
+                >
+                  Add port
+                </Button>
+              </Space>
             </div>
           ),
         }}
@@ -123,27 +117,25 @@ export function SwitchList() {
             names.length ? names.map((name) => <Tag key={name}>{name}</Tag>) : "-"
           }
         />
-        {operator && (
-          <Table.Column
-            title="Actions"
-            render={(_, sw: Switch) =>
-              sw.in_use_by.length > 0 ? (
-                <Tooltip title={`In use by ${sw.in_use_by.join(", ")} — stop or detach first`}>
-                  <Button size="small" danger icon={<DeleteOutlined />} disabled />
-                </Tooltip>
-              ) : (
-                <Popconfirm title={`Destroy switch ${sw.name}?`} onConfirm={() => destroy.mutate(sw.name)}>
-                  <Button
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    loading={destroy.isPending && destroy.variables === sw.name}
-                  />
-                </Popconfirm>
-              )
-            }
-          />
-        )}
+        <Table.Column
+          title="Actions"
+          render={(_, sw: Switch) =>
+            sw.in_use_by.length > 0 ? (
+              <Tooltip title={`In use by ${sw.in_use_by.join(", ")} — stop or detach first`}>
+                <Button size="small" danger icon={<DeleteOutlined />} disabled />
+              </Tooltip>
+            ) : (
+              <Popconfirm title={`Destroy switch ${sw.name}?`} onConfirm={() => destroy.mutate(sw.name)}>
+                <Button
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  loading={destroy.isPending && destroy.variables === sw.name}
+                />
+              </Popconfirm>
+            )
+          }
+        />
       </Table>
 
       <Modal

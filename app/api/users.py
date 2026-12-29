@@ -40,9 +40,7 @@ def get_users(user: User = Depends(require_operator)) -> list[UserOut]:
 def create_user(payload: UserCreate, user: User = Depends(require_operator)) -> UserOut:
     settings = get_settings()
     try:
-        record = keycloak_admin.create_user(
-            settings, username=payload.username, email=payload.email, role=payload.role
-        )
+        record = keycloak_admin.create_user(settings, username=payload.username, email=payload.email)
     except Exception as exc:
         _reraise_as_http(exc)
     return UserOut.from_record(record)
@@ -54,7 +52,7 @@ def update_user_role(
 ) -> UserOut:
     settings = get_settings()
     try:
-        keycloak_admin.set_role(settings, user_id, payload.role)
+        keycloak_admin.set_access(settings, user_id, payload.has_access)
         record = next((r for r in keycloak_admin.list_users(settings) if r.id == user_id), None)
     except Exception as exc:
         _reraise_as_http(exc)

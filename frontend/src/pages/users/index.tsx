@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { List } from "@refinedev/antd";
-import { Button, Form, Input, Modal, Popconfirm, Select, Table, Tag } from "antd";
+import { Button, Form, Input, Modal, Popconfirm, Switch, Table, Tag } from "antd";
 import { MailOutlined, DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { useUsers, useUserMutations } from "../../providers/users";
 import type { components } from "../../types/openapi";
@@ -8,14 +8,9 @@ import type { components } from "../../types/openapi";
 type User = components["schemas"]["UserOut"];
 type UserCreate = components["schemas"]["UserCreate"];
 
-const ROLE_OPTIONS = [
-  { value: "viewer", label: "Viewer" },
-  { value: "operator", label: "Operator" },
-];
-
 export function UsersPage() {
   const { data: users } = useUsers();
-  const { create, setRole, resetPassword, destroy } = useUserMutations();
+  const { create, setAccess, resetPassword, destroy } = useUserMutations();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<UserCreate>();
@@ -33,17 +28,14 @@ export function UsersPage() {
         <Table.Column dataIndex="username" title="Username" />
         <Table.Column dataIndex="email" title="Email" render={(v) => v ?? "-"} />
         <Table.Column
-          dataIndex="role"
-          title="Role"
-          render={(role: User["role"], u: User) => (
-            <Select<"viewer" | "operator">
+          dataIndex="has_access"
+          title="Access"
+          render={(hasAccess: boolean, u: User) => (
+            <Switch
               size="small"
-              style={{ width: 120 }}
-              value={(role ?? undefined) as "viewer" | "operator" | undefined}
-              placeholder="no role"
-              options={ROLE_OPTIONS}
-              loading={setRole.isPending && setRole.variables?.id === u.id}
-              onChange={(value) => setRole.mutate({ id: u.id, role: value })}
+              checked={hasAccess}
+              loading={setAccess.isPending && setAccess.variables?.id === u.id}
+              onChange={(checked) => setAccess.mutate({ id: u.id, hasAccess: checked })}
             />
           )}
         />
@@ -94,7 +86,7 @@ export function UsersPage() {
           });
         }}
       >
-        <Form form={createForm} layout="vertical" initialValues={{ role: "viewer" }}>
+        <Form form={createForm} layout="vertical">
           <Form.Item label="Username" name="username" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
@@ -104,9 +96,6 @@ export function UsersPage() {
             rules={[{ required: true, type: "email" }]}
           >
             <Input />
-          </Form.Item>
-          <Form.Item label="Role" name="role" rules={[{ required: true }]}>
-            <Select options={ROLE_OPTIONS} />
           </Form.Item>
         </Form>
       </Modal>

@@ -10,7 +10,6 @@ import {
 } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
-import { canOperate } from "../../providers/auth";
 import { useSettings } from "../../providers/settings";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
@@ -24,7 +23,6 @@ export function VmList() {
   });
   const { start, stop, poweroff, restart } = useVmAction();
   const { mutate: updateVm, mutation: updateVmMutation } = useUpdate();
-  const operator = canOperate();
   const { data: settings } = useSettings();
   const multipleDatastores = (settings?.vm_dirs.length ?? 0) > 1;
 
@@ -32,7 +30,7 @@ export function VmList() {
     <List
       title="VMs"
       headerButtons={({ createButtonProps }) =>
-        operator && createButtonProps ? <CreateButton {...createButtonProps} /> : null
+        createButtonProps ? <CreateButton {...createButtonProps} /> : null
       }
     >
       <Table {...tableProps} rowKey="name">
@@ -52,7 +50,6 @@ export function VmList() {
               <Switch
                 size="small"
                 checked={autostart}
-                disabled={!operator}
                 loading={
                   updateVmMutation.isPending && updateVmMutation.variables?.id === vm.name
                 }
@@ -98,9 +95,7 @@ export function VmList() {
           render={(_, vm) => (
             <Space>
               <ShowButton hideText size="small" recordItemId={vm.name} resource="vms" />
-              {operator && (
-                <EditButton hideText size="small" recordItemId={vm.name} resource="vms" />
-              )}
+              <EditButton hideText size="small" recordItemId={vm.name} resource="vms" />
               <Button
                 size="small"
                 icon={<DesktopOutlined />}
@@ -108,53 +103,45 @@ export function VmList() {
                 disabled={!vm.vnc}
                 title="Open VNC"
               />
-              {operator && (
-                <Button
-                  size="small"
-                  icon={<PlayCircleOutlined />}
-                  loading={start.isPending && start.variables === vm.name}
-                  disabled={vm.status !== "stopped"}
-                  onClick={() => start.mutate(vm.name)}
-                />
-              )}
-              {operator && (
+              <Button
+                size="small"
+                icon={<PlayCircleOutlined />}
+                loading={start.isPending && start.variables === vm.name}
+                disabled={vm.status !== "stopped"}
+                onClick={() => start.mutate(vm.name)}
+              />
+              <Button
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                loading={stop.isPending && stop.variables === vm.name}
+                disabled={vm.status !== "running"}
+                title="Stop (graceful)"
+                onClick={() => stop.mutate(vm.name)}
+              />
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={restart.isPending && restart.variables === vm.name}
+                disabled={vm.status !== "running"}
+                title="Restart (soft)"
+                onClick={() => restart.mutate(vm.name)}
+              />
+              <Popconfirm
+                title={`Hard power off ${vm.name}?`}
+                description="Bypasses the guest entirely — use only if Stop doesn't work."
+                onConfirm={() => poweroff.mutate(vm.name)}
+                disabled={vm.status !== "running"}
+              >
                 <Button
                   size="small"
                   danger
-                  icon={<StopOutlined />}
-                  loading={stop.isPending && stop.variables === vm.name}
+                  icon={<PoweroffOutlined />}
+                  loading={poweroff.isPending && poweroff.variables === vm.name}
                   disabled={vm.status !== "running"}
-                  title="Stop (graceful)"
-                  onClick={() => stop.mutate(vm.name)}
+                  title="Power off (hard)"
                 />
-              )}
-              {operator && (
-                <Button
-                  size="small"
-                  icon={<ReloadOutlined />}
-                  loading={restart.isPending && restart.variables === vm.name}
-                  disabled={vm.status !== "running"}
-                  title="Restart (soft)"
-                  onClick={() => restart.mutate(vm.name)}
-                />
-              )}
-              {operator && (
-                <Popconfirm
-                  title={`Hard power off ${vm.name}?`}
-                  description="Bypasses the guest entirely — use only if Stop doesn't work."
-                  onConfirm={() => poweroff.mutate(vm.name)}
-                  disabled={vm.status !== "running"}
-                >
-                  <Button
-                    size="small"
-                    danger
-                    icon={<PoweroffOutlined />}
-                    loading={poweroff.isPending && poweroff.variables === vm.name}
-                    disabled={vm.status !== "running"}
-                    title="Power off (hard)"
-                  />
-                </Popconfirm>
-              )}
+              </Popconfirm>
             </Space>
           )}
         />

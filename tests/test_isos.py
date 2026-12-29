@@ -44,7 +44,7 @@ def test_add_iso_directory_is_idempotent(tmp_path, session):
 
 
 def test_get_pxe_isos_unconfigured_returns_empty_list():
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/isos/pxe-isos", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json() == []
@@ -66,7 +66,7 @@ def test_get_pxe_isos_returns_configured_values(monkeypatch):
     )
     monkeypatch.setattr(isos_module, "get_settings", lambda: fake_settings)
 
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/isos/pxe-isos", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json() == [

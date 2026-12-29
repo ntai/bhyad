@@ -150,10 +150,23 @@ class CloudImagePreset:
 @dataclass(frozen=True)
 class Settings:
     datastore_paths: list[Path]
-    keycloak_issuer: str
-    keycloak_audience: str
-    keycloak_jwks_url: str
-    role_viewer: str
+    # "keycloak" (default, backward-compatible with every existing
+    # bhyad.yaml) or "local" — see auth.py/auth_local.py. The keycloak_*
+    # fields below are only required/meaningful for the former; the
+    # local_auth_* fields only for the latter.
+    auth_backend: str
+    keycloak_issuer: str | None
+    keycloak_audience: str | None
+    keycloak_jwks_url: str | None
+    local_auth_group: str
+    local_auth_pam_service: str
+    local_auth_secret: str | None
+    # The one role marker User.roles carries under either backend — a
+    # Keycloak realm/client role name for "keycloak", or just the fixed
+    # claim both backends agree to put in User.roles once access is
+    # granted for "local" (see auth_local.issue_token). There's no
+    # separate viewer role any more — a single access gate (Keycloak role
+    # or bhyad group membership) is now all-or-nothing.
     role_operator: str
     cors_origins: list[str]
     database_url: str
@@ -249,15 +262,32 @@ def get_settings() -> Settings:
     config = _load_config()
     path_str = str(_config_path())
 
-    keycloak = config.get("keycloak") or {}
-    issuer = keycloak.get("issuer")
-    audience = keycloak.get("audience")
-    if not issuer or not audience:
-        raise RuntimeError(
-            f"keycloak.issuer and keycloak.audience are required in {path_str} "
-            "(e.g. issuer: https://keycloak.example.com/realms/bhyad, audience: bhyad-api)"
-        )
-    jwks_url = keycloak.get("jwks_url") or f"{issuer}/protocol/openid-connect/certs"
+    auth_config = config.get("auth") or {}
+    auth_backend = auth_config.get("backend", "keycloak")
+    if auth_backend not in ("keycloak", "local"):
+        raise RuntimeError(f"auth.backend must be 'keycloak' or 'local' in {path_str}, got {auth_backend!r}")
+
+    issuer = audience = jwks_url = None
+    local_auth_secret = None
+    if auth_backend == "keycloak":
+        keycloak = config.get("keycloak") or {}
+        issuer = keycloak.get("issuer")
+        audience = keycloak.get("audience")
+        if not issuer or not audience:
+            raise RuntimeError(
+                f"keycloak.issuer and keycloak.audience are required in {path_str} "
+                "(e.g. issuer: https://keycloak.example.com/realms/bhyad, audience: bhyad-api)"
+            )
+        jwks_url = keycloak.get("jwks_url") or f"{issuer}/protocol/openid-connect/certs"
+    else:
+        local_auth_secret = auth_config.get("secret")
+        if not local_auth_secret:
+            raise RuntimeError(
+                f"auth.secret is required in {path_str} when auth.backend is 'local' "
+                "(e.g. secret: \"$(openssl rand -hex 32)\")"
+            )
+    local_auth_group = auth_config.get("group", "bhyad")
+    local_auth_pam_service = auth_config.get("pam_service", "login")
 
     database_url = (config.get("database") or {}).get("url")
     if not database_url:
@@ -317,10 +347,13 @@ def get_settings() -> Settings:
 
     return Settings(
         datastore_paths=datastore_paths,
+        auth_backend=auth_backend,
         keycloak_issuer=issuer,
         keycloak_audience=audience,
         keycloak_jwks_url=jwks_url,
-        role_viewer=roles.get("viewer", "vm-viewer"),
+        local_auth_group=local_auth_group,
+        local_auth_pam_service=local_auth_pam_service,
+        local_auth_secret=local_auth_secret,
         role_operator=roles.get("operator", "vm-operator"),
         cors_origins=list(
             config.get("cors_origins") or ["http://localhost:5173", "http://127.0.0.1:5173"]

@@ -100,7 +100,7 @@ def test_api_backup_requires_auth():
 
 
 def test_api_backup_returns_yaml():
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/settings/backup", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("application/yaml")

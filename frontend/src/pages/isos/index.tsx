@@ -32,7 +32,6 @@ import {
 import { useDiskImportJobs, useDiskImportMutation } from "../../providers/disks";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
 import { useHostInfo, useZfsDatasets } from "../../providers/host";
-import { canOperate } from "../../providers/auth";
 import { formatBytes } from "../../utils/format";
 import { DirectoryPicker } from "../../components/directory-picker";
 
@@ -44,7 +43,6 @@ const BUS_COLORS: Record<string, string> = {
 };
 
 export function IsoLibrary() {
-  const operator = canOperate();
   const { data: settings } = useSettings();
   const { addVmDir, removeVmDir } = useSettingsMutations();
   const [newVmDir, setNewVmDir] = useState("");
@@ -101,50 +99,46 @@ export function IsoLibrary() {
         size="small"
       >
         <Table.Column dataIndex="spec" title="Path" />
-        {operator && (
-          <Table.Column
-            width={80}
-            render={(_, row: { spec: string }) => (
-              <Popconfirm
-                title={`Remove ${row.spec}?`}
-                description="Existing guests already in it keep working — this only affects where new ones can go."
-                onConfirm={() => removeVmDir.mutate(row.spec)}
-              >
-                <Button
-                  size="small"
-                  danger
-                  icon={<DeleteOutlined />}
-                  loading={removeVmDir.isPending && removeVmDir.variables === row.spec}
-                />
-              </Popconfirm>
-            )}
-          />
-        )}
+        <Table.Column
+          width={80}
+          render={(_, row: { spec: string }) => (
+            <Popconfirm
+              title={`Remove ${row.spec}?`}
+              description="Existing guests already in it keep working — this only affects where new ones can go."
+              onConfirm={() => removeVmDir.mutate(row.spec)}
+            >
+              <Button
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                loading={removeVmDir.isPending && removeVmDir.variables === row.spec}
+              />
+            </Popconfirm>
+          )}
+        />
       </Table>
-      {operator && (
-        <Space style={{ marginTop: 8 }}>
-          <AutoComplete
-            placeholder="zfs:zfssd1/vms or /mnt/other/vms"
-            value={newVmDir}
-            onChange={setNewVmDir}
-            options={datastoreOptions}
-            filterOption={(input, option) =>
-              (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
-            }
-            style={{ width: 320 }}
-          />
-          <Button
-            icon={<PlusOutlined />}
-            loading={addVmDir.isPending}
-            onClick={() => {
-              if (!newVmDir) return;
-              addVmDir.mutate(newVmDir, { onSuccess: () => setNewVmDir("") });
-            }}
-          >
-            Add datastore
-          </Button>
-        </Space>
-      )}
+      <Space style={{ marginTop: 8 }}>
+        <AutoComplete
+          placeholder="zfs:zfssd1/vms or /mnt/other/vms"
+          value={newVmDir}
+          onChange={setNewVmDir}
+          options={datastoreOptions}
+          filterOption={(input, option) =>
+            (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
+          }
+          style={{ width: 320 }}
+        />
+        <Button
+          icon={<PlusOutlined />}
+          loading={addVmDir.isPending}
+          onClick={() => {
+            if (!newVmDir) return;
+            addVmDir.mutate(newVmDir, { onSuccess: () => setNewVmDir("") });
+          }}
+        >
+          Add datastore
+        </Button>
+      </Space>
 
       <Collapse
         style={{ marginTop: 32 }}
@@ -205,44 +199,40 @@ export function IsoLibrary() {
                   size="small"
                 >
                   <Table.Column dataIndex="path" title="Path" />
-                  {operator && (
-                    <Table.Column
-                      width={80}
-                      render={(_, row: { path: string }) => (
-                        <Popconfirm
-                          title={`Stop looking in ${row.path}?`}
-                          onConfirm={() => removeDirectory.mutate(row.path)}
-                        >
-                          <Button size="small" danger icon={<DeleteOutlined />} />
-                        </Popconfirm>
-                      )}
-                    />
-                  )}
+                  <Table.Column
+                    width={80}
+                    render={(_, row: { path: string }) => (
+                      <Popconfirm
+                        title={`Stop looking in ${row.path}?`}
+                        onConfirm={() => removeDirectory.mutate(row.path)}
+                      >
+                        <Button size="small" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    )}
+                  />
                 </Table>
-                {operator && (
-                  <Space style={{ marginTop: 8 }}>
-                    <AutoComplete
-                      placeholder="/path/to/isos"
-                      value={newDirectory}
-                      onChange={setNewDirectory}
-                      options={directoryOptions}
-                      filterOption={(input, option) =>
-                        (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
-                      }
-                      style={{ width: 320 }}
-                    />
-                    <Button
-                      icon={<PlusOutlined />}
-                      loading={addDirectory.isPending}
-                      onClick={() => {
-                        if (!newDirectory) return;
-                        addDirectory.mutate(newDirectory, { onSuccess: () => setNewDirectory("") });
-                      }}
-                    >
-                      Add directory
-                    </Button>
-                  </Space>
-                )}
+                <Space style={{ marginTop: 8 }}>
+                  <AutoComplete
+                    placeholder="/path/to/isos"
+                    value={newDirectory}
+                    onChange={setNewDirectory}
+                    options={directoryOptions}
+                    filterOption={(input, option) =>
+                      (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
+                    }
+                    style={{ width: 320 }}
+                  />
+                  <Button
+                    icon={<PlusOutlined />}
+                    loading={addDirectory.isPending}
+                    onClick={() => {
+                      if (!newDirectory) return;
+                      addDirectory.mutate(newDirectory, { onSuccess: () => setNewDirectory("") });
+                    }}
+                  >
+                    Add directory
+                  </Button>
+                </Space>
 
                 <Typography.Title level={5} style={{ marginTop: 32 }}>
                   ISO files
@@ -252,63 +242,61 @@ export function IsoLibrary() {
                   <Table.Column dataIndex="directory" title="Directory" />
                   <Table.Column dataIndex="size" title="Size" render={(size: number) => formatBytes(size)} />
                 </Table>
-                {operator && (
-                  <Space style={{ marginTop: 8 }}>
-                    <Select
-                      placeholder="Directory to upload into"
-                      style={{ width: 280 }}
-                      value={uploadDirectory}
-                      onChange={setUploadDirectory}
-                      options={directories?.map((path) => ({ value: path, label: path }))}
-                    />
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".iso"
-                      style={{ display: "none" }}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file && uploadDirectory) upload.mutate({ directory: uploadDirectory, file });
-                        e.target.value = "";
-                      }}
-                    />
-                    <Button
-                      icon={<UploadOutlined />}
-                      disabled={!uploadDirectory}
-                      loading={upload.isPending}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      Upload ISO
-                    </Button>
-                    <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
-                      Download from URL
-                    </Button>
-                    {(pxeIsos ?? []).map((p) => {
-                      const present = isoFiles?.some((iso) => iso.name === p.filename) ?? false;
-                      const canDownload = !present && (directories?.length ?? 0) > 0;
-                      return (
-                        <Button
-                          key={p.filename}
-                          icon={<DownloadOutlined />}
-                          disabled={!canDownload}
-                          loading={
-                            startDownload.isPending && startDownload.variables?.filename === p.filename
-                          }
-                          onClick={() => {
-                            if (!directories?.length) return;
-                            startDownload.mutate({
-                              url: p.url,
-                              directory: directories[0],
-                              filename: p.filename,
-                            });
-                          }}
-                        >
-                          {present ? `${p.label} already downloaded` : `Download ${p.label}`}
-                        </Button>
-                      );
-                    })}
-                  </Space>
-                )}
+                <Space style={{ marginTop: 8 }}>
+                  <Select
+                    placeholder="Directory to upload into"
+                    style={{ width: 280 }}
+                    value={uploadDirectory}
+                    onChange={setUploadDirectory}
+                    options={directories?.map((path) => ({ value: path, label: path }))}
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".iso"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file && uploadDirectory) upload.mutate({ directory: uploadDirectory, file });
+                      e.target.value = "";
+                    }}
+                  />
+                  <Button
+                    icon={<UploadOutlined />}
+                    disabled={!uploadDirectory}
+                    loading={upload.isPending}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    Upload ISO
+                  </Button>
+                  <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
+                    Download from URL
+                  </Button>
+                  {(pxeIsos ?? []).map((p) => {
+                    const present = isoFiles?.some((iso) => iso.name === p.filename) ?? false;
+                    const canDownload = !present && (directories?.length ?? 0) > 0;
+                    return (
+                      <Button
+                        key={p.filename}
+                        icon={<DownloadOutlined />}
+                        disabled={!canDownload}
+                        loading={
+                          startDownload.isPending && startDownload.variables?.filename === p.filename
+                        }
+                        onClick={() => {
+                          if (!directories?.length) return;
+                          startDownload.mutate({
+                            url: p.url,
+                            directory: directories[0],
+                            filename: p.filename,
+                          });
+                        }}
+                      >
+                        {present ? `${p.label} already downloaded` : `Download ${p.label}`}
+                      </Button>
+                    );
+                  })}
+                </Space>
 
                 {(jobs?.length ?? 0) > 0 && (
                   <>
@@ -358,11 +346,9 @@ export function IsoLibrary() {
                   page to fix up anything that still refers to the old device names, then detach
                   the rescue ISO and boot normally. Windows guests aren&apos;t supported.
                 </Typography.Paragraph>
-                {operator && (
-                  <Button icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
-                    Import disk
-                  </Button>
-                )}
+                <Button icon={<ImportOutlined />} onClick={() => setImportModalOpen(true)}>
+                  Import disk
+                </Button>
                 {(importJobs?.length ?? 0) > 0 && (
                   <>
                     <Typography.Title level={5} style={{ marginTop: 32 }}>

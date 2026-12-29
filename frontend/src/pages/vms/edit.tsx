@@ -33,7 +33,6 @@ import {
 } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
-import { canOperate } from "../../providers/auth";
 import {
   useDiskCopyJobs,
   useDiskCopyMutation,
@@ -110,7 +109,6 @@ export function VmEditPage() {
     removeNetwork,
     deleteVm,
   } = useVmAction();
-  const operator = canOperate();
   const go = useGo();
   const { data: host } = useHostInfo();
   const { data: isoFiles } = useIsoFiles();
@@ -208,7 +206,7 @@ export function VmEditPage() {
         <>
           {listButtonProps && <ListButton {...listButtonProps}>VMs</ListButton>}
           <RefreshButton {...refreshButtonProps} />
-          {operator && !running && vm && (
+          {!running && vm && (
             <Button danger icon={<DeleteOutlined />} onClick={openDeleteModal}>
               Delete
             </Button>
@@ -219,7 +217,7 @@ export function VmEditPage() {
       {vm && (
         <Space align="center" style={{ marginBottom: 16 }}>
           <Tag color={running ? "green" : "default"}>{vm.status}</Tag>
-          {operator && !running && (
+          {!running && (
             <Button
               size="small"
               icon={<PlayCircleOutlined />}
@@ -229,7 +227,7 @@ export function VmEditPage() {
               Start
             </Button>
           )}
-          {operator && running && (
+          {running && (
             <Button
               size="small"
               danger
@@ -240,7 +238,7 @@ export function VmEditPage() {
               Stop
             </Button>
           )}
-          {operator && running && (
+          {running && (
             <Button
               size="small"
               icon={<ReloadOutlined />}
@@ -250,7 +248,7 @@ export function VmEditPage() {
               Restart
             </Button>
           )}
-          {operator && running && (
+          {running && (
             <Popconfirm
               title={`Hard power off ${vm.name}?`}
               description="Bypasses the guest entirely — use only if Stop doesn't work."

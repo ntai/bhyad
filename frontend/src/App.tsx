@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { Refine, Authenticated } from "@refinedev/core";
 import { DevtoolsPanel, DevtoolsProvider } from "@refinedev/devtools";
 import { RefineKbar, RefineKbarProvider } from "@refinedev/kbar";
@@ -38,23 +37,16 @@ import { Login } from "./pages/login";
 import { ColorModeContextProvider } from "./contexts/color-mode";
 import { Header } from "./components/header";
 import { dataProvider } from "./providers/data";
-import { authProvider, canOperate } from "./providers/auth";
+import { authProvider } from "./providers/auth";
 import { i18nProvider } from "./providers/i18n";
-import { initKeycloak } from "./providers/keycloak";
+import { AUTH_BACKEND } from "./providers/constants";
+
+// The Users page manages Keycloak accounts via its Admin API — meaningless
+// (and would just 503) under the local/PAM backend, so it's hidden there
+// rather than registered at all.
+const usersEnabled = AUTH_BACKEND !== "local";
 
 function App() {
-  // canOperate() reads keycloak.realmAccess synchronously — on the very
-  // first render that's always before Keycloak's async init() (fetching
-  // the token/roles) resolves, so a plain `const operator = canOperate()`
-  // freezes at "false" forever: nothing else ever causes this top-level
-  // component to re-render. initKeycloak() is memoized (providers/
-  // keycloak.ts), so this just awaits the same promise authProvider.check()
-  // already triggers — once it resolves, re-read the real role.
-  const [operator, setOperator] = useState(canOperate());
-  useEffect(() => {
-    initKeycloak().then(() => setOperator(canOperate()));
-  }, []);
-
   return (
     <BrowserRouter>
       <RefineKbarProvider>
@@ -104,7 +96,7 @@ function App() {
                   {
                     name: "users",
                     list: "/users",
-                    meta: { label: "Users", hide: !operator, icon: <TeamOutlined /> },
+                    meta: { label: "Users", hide: !usersEnabled, icon: <TeamOutlined /> },
                   },
                 ]}
                 options={{
@@ -143,7 +135,7 @@ function App() {
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route
                       path="/users"
-                      element={operator ? <UsersPage /> : <Navigate to="/" replace />}
+                      element={usersEnabled ? <UsersPage /> : <Navigate to="/" replace />}
                     />
                     <Route path="*" element={<ErrorComponent />} />
                   </Route>

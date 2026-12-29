@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_api_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh */
+        post: operations["refresh_api_auth_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vms": {
         parameters: {
             query?: never;
@@ -1167,12 +1201,14 @@ export interface components {
         };
         /** FrontendConfigOut */
         FrontendConfigOut: {
+            /** Auth Backend */
+            auth_backend: string;
             /** Keycloak Url */
-            keycloak_url: string;
+            keycloak_url: string | null;
             /** Keycloak Realm */
-            keycloak_realm: string;
+            keycloak_realm: string | null;
             /** Keycloak Client Id */
-            keycloak_client_id: string;
+            keycloak_client_id: string | null;
         };
         /**
          * GuestStatus
@@ -1259,6 +1295,23 @@ export interface components {
         LocateIpResult: {
             /** Ip */
             ip: string | null;
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+        };
+        /** LoginResponse */
+        LoginResponse: {
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
         };
         /** NetworkCreate */
         NetworkCreate: {
@@ -1394,12 +1447,6 @@ export interface components {
             username: string;
             /** Email */
             email: string;
-            /**
-             * Role
-             * @default viewer
-             * @enum {string}
-             */
-            role: "viewer" | "operator";
         };
         /** UserOut */
         UserOut: {
@@ -1411,16 +1458,13 @@ export interface components {
             email: string | null;
             /** Enabled */
             enabled: boolean;
-            /** Role */
-            role: string | null;
+            /** Has Access */
+            has_access: boolean;
         };
         /** UserRoleUpdate */
         UserRoleUpdate: {
-            /**
-             * Role
-             * @enum {string}
-             */
-            role: "viewer" | "operator";
+            /** Has Access */
+            has_access: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -1560,6 +1604,59 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    login_api_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_api_auth_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+        };
+    };
     get_vms_api_vms_get: {
         parameters: {
             query?: never;

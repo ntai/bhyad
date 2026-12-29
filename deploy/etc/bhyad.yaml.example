@@ -5,13 +5,22 @@
 database:
   url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
 
+# auth.backend: optional, defaults to "keycloak" (the block below). The
+# other option is "local" — authenticates against this host's own
+# FreeBSD accounts (PAM) plus membership in the "bhyad" Unix group, no
+# Keycloak needed at all. See README.md's "Authentication" section.
+# auth:
+#   backend: local
+#   group: bhyad             # optional — this is the default
+#   pam_service: login       # optional — this is the default
+#   secret: "<openssl rand -hex 32>"   # required when backend: local
+
 keycloak:
   issuer: "https://kc.example.com/realms/bhyad"
   audience: "bhyad-api"
   # jwks_url: "https://kc.example.com/custom-jwks"   # optional override
 
-# roles:                # optional — these are the defaults
-#   viewer: vm-viewer
+# roles:                # optional — this is the default
 #   operator: vm-operator
 
 # cors_origins:          # optional — these are the defaults

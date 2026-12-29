@@ -53,7 +53,7 @@ def test_api_list_presets_shows_cached_state(preset_settings):
     # alongside this fixture's ubuntu-24.04 override) — only the
     # cached-state transition under test is asserted here, not the full
     # catalog shape.
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
 
     resp = client.get("/api/presets", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200

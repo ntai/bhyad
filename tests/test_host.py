@@ -16,7 +16,7 @@ def test_get_host_requires_auth():
 
 
 def test_get_host(tmp_path):
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/host", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     body = resp.json()
@@ -297,7 +297,7 @@ def test_list_zfs_datasets_empty_on_command_failure(monkeypatch):
 
 def test_get_zfs_datasets(monkeypatch):
     monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted(_ZFS_LIST_OUTPUT))
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/host/zfs-datasets", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert [d["name"] for d in resp.json()] == ["zfssd1", "zfssd1/vms", "backup1"]

@@ -29,7 +29,7 @@ def datastore(tmp_path, monkeypatch, db_session):
 
 
 def test_list_vms(datastore):
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json() == [
@@ -56,7 +56,7 @@ def test_list_vms_shows_switches(datastore, db_session):
         ]
     )
     db_session.commit()
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()[0]["switches"] == ["public", "dmz"]
@@ -69,7 +69,7 @@ def test_get_vm_shows_network_detail(datastore, db_session):
         )
     )
     db_session.commit()
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/vms/web1", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert resp.json()["networks"] == [
@@ -84,13 +84,13 @@ def test_get_vm_shows_network_detail(datastore, db_session):
 
 
 def test_get_vm_not_found(datastore):
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/vms/missing", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 404
 
 
 def test_create_vm_requires_operator_role(datastore):
-    token = make_token(["vm-viewer"])
+    token = make_token([])
     resp = client.post(
         "/api/vms", json={"name": "newvm"}, headers={"Authorization": f"Bearer {token}"}
     )
@@ -151,7 +151,7 @@ def test_list_vms_aggregates_across_datastores(two_datastores, db_session):
     guest_dir.mkdir()
     insert_guest(db_session, "web2", datastore_path=ds2, cpu="4", memory="2G")
 
-    token = make_token(["vm-viewer"])
+    token = make_token(["vm-operator"])
     resp = client.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     names_and_datastores = {v["name"]: v["datastore"] for v in resp.json()}

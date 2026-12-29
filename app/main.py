@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from . import keycloak_admin
+from .api.auth import router as auth_router
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
@@ -31,6 +32,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
 app.include_router(vms_router)
 app.include_router(isos_router)
 app.include_router(presets_router)
@@ -100,8 +102,14 @@ _FRONTEND_CLIENT_ID = "bhyad-frontend"
 @app.get("/api/frontend-config", response_model=FrontendConfigOut)
 def frontend_config() -> FrontendConfigOut:
     settings = get_settings()
+    if settings.auth_backend != "keycloak":
+        return FrontendConfigOut(
+            auth_backend=settings.auth_backend, keycloak_url=None, keycloak_realm=None, keycloak_client_id=None
+        )
     url, _, realm = settings.keycloak_issuer.rpartition("/realms/")
-    return FrontendConfigOut(keycloak_url=url, keycloak_realm=realm, keycloak_client_id=_FRONTEND_CLIENT_ID)
+    return FrontendConfigOut(
+        auth_backend=settings.auth_backend, keycloak_url=url, keycloak_realm=realm, keycloak_client_id=_FRONTEND_CLIENT_ID
+    )
 
 
 # The pre-built frontend (see pyproject.toml's `include` and

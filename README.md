@@ -6,8 +6,10 @@
 A FastAPI service for managing `bhyve` VMs on FreeBSD. It drives `bhyve`
 directly (boot firmware, disks, network taps/bridges, process lifecycle)
 instead of shelling out to the `vm` command — a guest's config is a row in
-bhyad's own database, not a `.conf` file. Access is controlled with OAuth2
-bearer tokens issued by Keycloak.
+bhyad's own database, not a `.conf` file. Access is controlled with bearer
+tokens from either of two selectable backends: this host's own FreeBSD
+accounts (PAM) plus a Unix group, or an external Keycloak realm — see
+[Authentication](#authentication) below.
 
 [vm-bhyve](https://github.com/churchers/vm-bhyve) only comes in as a
 **transition path**, not an ongoing compatibility target: point bhyad at an
@@ -28,7 +30,9 @@ forward.
 - A reachable Postgres database — this is where every guest's config
   actually lives (see [Configuration](#configuration) below for the
   connection string).
-- A reachable Keycloak instance (see [Keycloak setup](#keycloak-setup) below
+- Either a Unix group on this host for the local auth backend (just
+  `pw groupadd bhyad`, see [Authentication](#authentication)), or a
+  reachable Keycloak instance (see [Keycloak setup](#keycloak-setup) below
   if you need to stand one up).
 
 ## Setup
@@ -55,13 +59,20 @@ you're not writing into that root-owned production path).
 database:
   url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
 
+# auth.backend: optional, defaults to "keycloak" (the block below). The
+# other option is "local" — see Authentication below.
+# auth:
+#   backend: local
+#   group: bhyad             # optional — this is the default
+#   pam_service: login       # optional — this is the default
+#   secret: "<openssl rand -hex 32>"   # required when backend: local
+
 keycloak:
   issuer: "https://kc.example.com/realms/bhyad"
   audience: "bhyad-api"
   # jwks_url: "https://kc.example.com/custom-jwks"   # optional override
 
-# roles:                # optional — these are the defaults
-#   viewer: vm-viewer
+# roles:                # optional — this is the default
 #   operator: vm-operator
 
 # cors_origins:          # optional — these are the defaults
@@ -83,11 +94,14 @@ keycloak:
 | Key | Required | Default | Purpose |
 |---|---|---|---|
 | `database.url` | yes | — | Postgres connection string |
-| `keycloak.issuer` | yes | — | Realm issuer URL, e.g. `https://kc.example.com/realms/bhyad` |
-| `keycloak.audience` | yes | — | The Keycloak client ID access tokens must carry in `aud` |
+| `auth.backend` | no | `keycloak` | `keycloak` or `local` — see [Authentication](#authentication) |
+| `auth.group` | no | `bhyad` | (local backend only) Unix group that gates access |
+| `auth.pam_service` | no | `login` | (local backend only) PAM service name to authenticate against |
+| `auth.secret` | yes, if `backend: local` | — | HMAC key signing locally-issued tokens, e.g. `openssl rand -hex 32` |
+| `keycloak.issuer` | yes, if `backend: keycloak` | — | Realm issuer URL, e.g. `https://kc.example.com/realms/bhyad` |
+| `keycloak.audience` | yes, if `backend: keycloak` | — | The Keycloak client ID access tokens must carry in `aud` |
 | `keycloak.jwks_url` | no | `{issuer}/protocol/openid-connect/certs` | Override if your JWKS endpoint isn't the standard Keycloak path |
-| `roles.viewer` | no | `vm-viewer` | Realm/client role allowed to list/inspect VMs |
-| `roles.operator` | no | `vm-operator` | Realm/client role allowed to start/stop VMs (also grants viewer access) |
+| `roles.operator` | no | `vm-operator` | (keycloak backend only) Realm/client role required for access |
 | `cors_origins` | no | `[http://localhost:5173, http://127.0.0.1:5173]` | Allowed origins for the separate Vite dev server |
 | `keycloak_admin.username`/`password` | no | — | Real Keycloak user (master realm, password grant) the Users portal authenticates as to call Keycloak's Admin API |
 | `smtp.host`/`port`/`from` | no | — | Pushed into the realm's SMTP settings at startup, so Keycloak can send password-reset emails the Users portal triggers |
@@ -215,21 +229,28 @@ development only — it binds the same port, so stop the service first
 ## API
 
 All `/api/vms*` routes require a `Authorization: Bearer <token>` header with
-a token issued by the configured Keycloak realm.
+a token from whichever backend is configured (see
+[Authentication](#authentication)). There's a single access tier now — any
+valid token can do anything a valid token can do; there's no separate
+read-only role.
 
-| Method | Path | Required role | Description |
+| Method | Path | Auth required | Description |
 |---|---|---|---|
 | GET | `/healthz` | none | Liveness check |
-| GET | `/api/vms` | viewer or operator | List all guests in the datastore |
-| GET | `/api/vms/{name}` | viewer or operator | Guest detail (config, VNC endpoint, UUID) |
-| POST | `/api/vms/{name}/start` | operator | Build the `bhyve` command line and launch it |
-| POST | `/api/vms/{name}/stop` | operator | Send ACPI poweroff (`SIGTERM`) to the running guest |
+| GET | `/api/vms` | yes | List all guests in the datastore |
+| GET | `/api/vms/{name}` | yes | Guest detail (config, VNC endpoint, UUID) |
+| POST | `/api/vms/{name}/start` | yes | Build the `bhyve` command line and launch it |
+| POST | `/api/vms/{name}/stop` | yes | Send ACPI poweroff (`SIGTERM`) to the running guest |
 
-Getting a token to call the API with (resource-owner password grant, handy
-for scripting/testing — a real client would use the Authorization Code
-flow):
+Getting a token to call the API with:
 
 ```sh
+# local backend
+curl -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"username":"<user>","password":"<password>"}'
+
+# keycloak backend (resource-owner password grant, handy for scripting/
+# testing — a real client would use the Authorization Code flow)
 curl -X POST "$KEYCLOAK_ISSUER/protocol/openid-connect/token" \
   -d grant_type=password \
   -d client_id=bhyad-api \
@@ -242,6 +263,37 @@ Then:
 ```sh
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/vms
 ```
+
+## Authentication
+
+bhyad supports two auth backends, chosen with `auth.backend` in
+`bhyad.yaml` (see [Configuration](#configuration) above):
+
+- **`local`** (recommended for a plain, non-dedicated FreeBSD box): logs in
+  against this host's own `/etc/passwd`/PAM accounts, via
+  [`py312-python-pam`](https://www.freshports.org/security/py-python-pam/).
+  Access is gated by membership in a single Unix group (`auth.group`,
+  default `bhyad`) — there's no viewer/operator split, just "in the group"
+  or not. Set it up with:
+
+  ```sh
+  pw groupadd bhyad
+  pw groupmod bhyad -m <your-username>
+  ```
+
+  `POST /api/auth/login` (username + password) returns a self-issued,
+  HMAC-signed token (`auth.secret`) good for ~24h; `POST /api/auth/refresh`
+  renews a still-valid one without re-entering a password, which the
+  frontend calls automatically shortly before expiry. There's no
+  refresh-token rotation beyond that — once a token actually expires, log
+  in again. The in-app "Users" page is Keycloak-specific and hidden under
+  this backend; manage accounts/passwords and group membership with the
+  usual `pw`/`passwd` the normal FreeBSD way.
+
+- **`keycloak`** (the default, for an existing Keycloak install, or
+  multiple bhyad hosts sharing one identity provider): OAuth2 bearer
+  tokens issued by a Keycloak realm — see [Keycloak setup](#keycloak-setup)
+  below.
 
 ## Keycloak setup
 
@@ -261,13 +313,12 @@ kcadm.sh create clients/$CID/protocol-mappers/models -r bhyad \
   -s 'config."included.client.audience"=bhyad-api' \
   -s 'config."id.token.claim"=false' -s 'config."access.token.claim"=true'
 
-kcadm.sh create roles -r bhyad -s name=vm-viewer
 kcadm.sh create roles -r bhyad -s name=vm-operator
 
 kcadm.sh create users -r bhyad -s username=alice -s enabled=true \
-  -s email=alice@example.com -s firstName=Alice -s lastName=Viewer -s emailVerified=true
+  -s email=alice@example.com -s firstName=Alice -s lastName=Operator -s emailVerified=true
 kcadm.sh set-password -r bhyad --username alice --new-password <password>
-kcadm.sh add-roles -r bhyad --uusername alice --rolename vm-viewer
+kcadm.sh add-roles -r bhyad --uusername alice --rolename vm-operator
 ```
 
 The frontend needs its **own** public client (`bhyad-frontend`, Authorization
@@ -301,8 +352,8 @@ Keycloak's declarative user-profile feature otherwise forces a
 
 ### Users portal
 
-bhyad has its own "Users" page (operator-only) for adding/removing users
-and setting their viewer/operator role, so day-to-day user management
+bhyad has its own "Users" page (Keycloak backend only) for adding/removing
+users and granting/revoking their access, so day-to-day user management
 never needs Keycloak's own admin console. It authenticates to Keycloak's
 Admin REST API as a **separate, narrowly-scoped user** — deliberately not
 `bhyad-api` or your own Keycloak admin login, so a leaked password here

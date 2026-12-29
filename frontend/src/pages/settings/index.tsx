@@ -11,8 +11,7 @@ import {
 } from "@ant-design/icons";
 import { Link } from "react-router";
 import { useSettings, useSettingsMutations } from "../../providers/settings";
-import { canOperate } from "../../providers/auth";
-import { KEYCLOAK_ACCOUNT_URL } from "../../providers/constants";
+import { AUTH_BACKEND, KEYCLOAK_ACCOUNT_URL } from "../../providers/constants";
 import {
   DEFAULT_VNC_SCHEME,
   getAutoOpenVnc,
@@ -22,7 +21,6 @@ import {
 } from "../../utils/vnc";
 
 export function SettingsPage() {
-  const operator = canOperate();
   const { data: settings } = useSettings();
   const { importSettings, exportSettings, backup, restore } = useSettingsMutations();
   const [restoreWarnings, setRestoreWarnings] = useState<string[]>();
@@ -34,26 +32,34 @@ export function SettingsPage() {
   return (
     <List title="Settings">
       <Typography.Title level={5}>Account</Typography.Title>
-      <Space wrap>
-        <Button
-          icon={<UserOutlined />}
-          href={KEYCLOAK_ACCOUNT_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          My account (password, email)
-        </Button>
-        {operator && (
-          <Link to="/users">
-            <Button icon={<TeamOutlined />}>Manage users</Button>
-          </Link>
-        )}
-      </Space>
-      <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-        "My account" opens Keycloak directly, for changing your own password or email. "Manage
-        users" is bhyad's own page for adding/removing other users and setting their viewer/
-        operator role — no separate Keycloak admin login needed.
-      </Typography.Paragraph>
+      {AUTH_BACKEND === "keycloak" && (
+        <>
+          <Space wrap>
+            <Button
+              icon={<UserOutlined />}
+              href={KEYCLOAK_ACCOUNT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              My account (password, email)
+            </Button>
+            <Link to="/users">
+              <Button icon={<TeamOutlined />}>Manage users</Button>
+            </Link>
+          </Space>
+          <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
+            "My account" opens Keycloak directly, for changing your own password or email.
+            "Manage users" is bhyad's own page for adding/removing other users — no separate
+            Keycloak admin login needed.
+          </Typography.Paragraph>
+        </>
+      )}
+      {AUTH_BACKEND === "local" && (
+        <Typography.Paragraph type="secondary">
+          Signed in with your FreeBSD account. Password/account changes are managed on the host
+          itself (e.g. <code>passwd</code>), not from here.
+        </Typography.Paragraph>
+      )}
 
       <Typography.Paragraph type="secondary" style={{ marginTop: 32 }}>
         vm_dir and the boot-time autostart list — the same two settings vm-bhyve itself keeps in{" "}
@@ -110,11 +116,10 @@ export function SettingsPage() {
         </Button>
       </Space>
 
-      {operator && (
-        <>
-          <Typography.Title level={5} style={{ marginTop: 24 }}>
-            Migrate with `vm`
-          </Typography.Title>
+      <>
+        <Typography.Title level={5} style={{ marginTop: 24 }}>
+          Migrate with `vm`
+        </Typography.Title>
           <Space>
             <Button
               icon={<CloudDownloadOutlined />}
@@ -199,8 +204,7 @@ export function SettingsPage() {
                 message="Restored successfully"
               />
             ))}
-        </>
-      )}
+      </>
     </List>
   );
 }

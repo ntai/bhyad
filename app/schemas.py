@@ -323,7 +323,9 @@ class UserOut(BaseModel):
     username: str
     email: str | None
     enabled: bool
-    role: str | None  # "viewer" | "operator" | None
+    # Whether this user carries the one role bhyad checks now (no more
+    # separate viewer tier) — see app/keycloak_admin.py.
+    has_access: bool
 
     @classmethod
     def from_record(cls, record) -> UserOut:
@@ -332,18 +334,19 @@ class UserOut(BaseModel):
             username=record.username,
             email=record.email,
             enabled=record.enabled,
-            role=record.role,
+            has_access=record.has_access,
         )
 
 
 class UserCreate(BaseModel):
     username: str
     email: str
-    role: Literal["viewer", "operator"] = "viewer"
+    # Every user created through this portal gets full access — there's
+    # no separate viewer tier to choose between any more.
 
 
 class UserRoleUpdate(BaseModel):
-    role: Literal["viewer", "operator"]
+    has_access: bool
 
 
 class SwitchOut(BaseModel):
@@ -511,6 +514,17 @@ class CreateDirectoryRequest(BaseModel):
 
 
 class FrontendConfigOut(BaseModel):
-    keycloak_url: str
-    keycloak_realm: str
-    keycloak_client_id: str
+    auth_backend: str
+    keycloak_url: str | None
+    keycloak_realm: str | None
+    keycloak_client_id: str | None
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
