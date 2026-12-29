@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from .config import resolve_datastore_path
+from .vmbhyve import netconf, switches
 
 
 def _sysctl_int(name: str) -> int | None:
@@ -245,6 +246,55 @@ def _datastore_usage(datastore_path: Path) -> DatastoreUsage:
 
 
 @dataclass(frozen=True)
+class NetworkInterface:
+    name: str
+    mac: str | None
+    used_by: list[str]
+
+
+_LOOPBACK_RE = re.compile(r"^lo\d+$")
+
+
+def list_network_interfaces(session: Session, datastore_paths: list[Path]) -> list[NetworkInterface]:
+    """Candidate physical/uplink interfaces for a switch's "Add port" —
+    backs the dropdown there instead of a blind free-text field (its
+    original "em0" placeholder didn't even match real hardware like
+    igb0-3). Excludes loopback, bhyad's own switch bridges themselves,
+    and per-guest taps (netconf.TAP_RE) — those come and go with a
+    guest's own lifecycle, never a thing to manually bridge in.
+    used_by names the switch an interface is already a bridge member
+    of, if any — FreeBSD only lets an interface belong to one bridge at
+    a time, so that's the one thing actually worth flagging here."""
+    all_switches = switches.list_switches(session, datastore_paths)
+    own_bridges = {sw.bridge for sw in all_switches if sw.bridge}
+    member_of: dict[str, str] = {}
+    for sw in all_switches:
+        if not sw.bridge:
+            continue
+        for member in netconf.bridge_members(sw.bridge):
+            if not netconf.TAP_RE.match(member):
+                member_of[member] = sw.name
+
+    result = subprocess.run(["ifconfig", "-l"], capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        return []
+
+    interfaces: list[NetworkInterface] = []
+    for name in result.stdout.split():
+        if _LOOPBACK_RE.match(name) or name in own_bridges or netconf.TAP_RE.match(name):
+            continue
+        detail = subprocess.run(
+            ["ifconfig", name], capture_output=True, text=True, timeout=10
+        ).stdout
+        mac_match = re.search(r"ether ([0-9a-f:]+)", detail)
+        used_by = [f"switch:{member_of[name]}"] if name in member_of else []
+        interfaces.append(
+            NetworkInterface(name=name, mac=mac_match.group(1) if mac_match else None, used_by=used_by)
+        )
+    return sorted(interfaces, key=lambda i: i.name)
+
+
+@dataclass(frozen=True)
 class HostInfo:
     hostname: str
     os: str
@@ -255,6 +305,7 @@ class HostInfo:
     memory_free_bytes: int | None
     datastores: list[DatastoreUsage]
     disks: list[PhysicalDisk]
+    network_interfaces: list[NetworkInterface]
 
 
 _SYSTEM_MOUNTPOINT_PREFIXES = (
@@ -421,4 +472,5 @@ def get_host_info(session: Session, datastore_paths: list[Path]) -> HostInfo:
         memory_free_bytes=memory_free,
         datastores=[_datastore_usage(p) for p in datastore_paths],
         disks=list_disks(session),
+        network_interfaces=list_network_interfaces(session, datastore_paths),
     )

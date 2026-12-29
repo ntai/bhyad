@@ -7,6 +7,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Table,
   Tag,
@@ -15,6 +16,7 @@ import {
 } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { useSwitches, useSwitchMutations } from "../../providers/switches";
+import { useHostInfo } from "../../providers/host";
 import { canOperate } from "../../providers/auth";
 import type { components } from "../../types/openapi";
 
@@ -23,7 +25,12 @@ type Switch = components["schemas"]["SwitchOut"];
 export function SwitchList() {
   const operator = canOperate();
   const { data: switches } = useSwitches();
+  const { data: host } = useHostInfo();
   const { create, destroy, addPort, removePort } = useSwitchMutations();
+  // Only interfaces not already a member of some bridge — FreeBSD only
+  // lets an interface belong to one at a time, so an already-used one
+  // would just fail (or silently move) if offered here too.
+  const availableInterfaces = (host?.network_interfaces ?? []).filter((i) => i.used_by.length === 0);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm<{ name: string; vlan?: number; addr?: string; mtu?: number }>();
@@ -64,12 +71,18 @@ export function SwitchList() {
               </Space>
               {operator && (
                 <Space>
-                  <Input
+                  <Select
                     size="small"
-                    placeholder="em0"
-                    style={{ width: 160 }}
-                    value={newPort[sw.name] ?? ""}
-                    onChange={(e) => setNewPort({ ...newPort, [sw.name]: e.target.value })}
+                    style={{ width: 220 }}
+                    placeholder={
+                      availableInterfaces.length ? "Pick an interface" : "No unused interfaces found"
+                    }
+                    value={newPort[sw.name] || undefined}
+                    onChange={(value) => setNewPort({ ...newPort, [sw.name]: value })}
+                    options={availableInterfaces.map((i) => ({
+                      value: i.name,
+                      label: i.mac ? `${i.name} (${i.mac})` : i.name,
+                    }))}
                   />
                   <Button
                     size="small"

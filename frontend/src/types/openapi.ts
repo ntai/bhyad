@@ -934,6 +934,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/frontend-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Frontend Config */
+        get: operations["frontend_config_api_frontend_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1148,6 +1165,15 @@ export interface components {
             /** Filename */
             filename?: string | null;
         };
+        /** FrontendConfigOut */
+        FrontendConfigOut: {
+            /** Keycloak Url */
+            keycloak_url: string;
+            /** Keycloak Realm */
+            keycloak_realm: string;
+            /** Keycloak Client Id */
+            keycloak_client_id: string;
+        };
         /**
          * GuestStatus
          * @enum {string}
@@ -1182,6 +1208,8 @@ export interface components {
             datastores: components["schemas"]["DatastoreUsageOut"][];
             /** Disks */
             disks: components["schemas"]["DiskHardwareOut"][];
+            /** Network Interfaces */
+            network_interfaces: components["schemas"]["NetworkInterfaceHardwareOut"][];
         };
         /** IsoDirectoryRequest */
         IsoDirectoryRequest: {
@@ -1236,6 +1264,15 @@ export interface components {
         NetworkCreate: {
             /** Switch */
             switch?: string | null;
+        };
+        /** NetworkInterfaceHardwareOut */
+        NetworkInterfaceHardwareOut: {
+            /** Name */
+            name: string;
+            /** Mac */
+            mac: string | null;
+            /** Used By */
+            used_by: string[];
         };
         /** NetworkInterfaceOut */
         NetworkInterfaceOut: {
@@ -3287,6 +3324,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    frontend_config_api_frontend_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrontendConfigOut"];
                 };
             };
         };

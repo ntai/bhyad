@@ -49,7 +49,7 @@ def _fake_run(output: str):
 
 def test_bridge_members(monkeypatch):
     monkeypatch.setattr(netconf.subprocess, "run", _fake_run(_BRIDGE_OUTPUT))
-    assert netconf._bridge_members("vm-public") == ["tap5", "tap0", "em0"]
+    assert netconf.bridge_members("vm-public") == ["tap5", "tap0", "em0"]
 
 
 def test_uplink_interface_skips_taps(monkeypatch):

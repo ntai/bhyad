@@ -397,6 +397,12 @@ class DiskHardwareOut(BaseModel):
     used_by: list[str]
 
 
+class NetworkInterfaceHardwareOut(BaseModel):
+    name: str
+    mac: str | None
+    used_by: list[str]
+
+
 class DatastoreUsageOut(BaseModel):
     path: str
     total_bytes: int
@@ -419,6 +425,7 @@ class HostInfoOut(BaseModel):
     memory_free_bytes: int | None
     datastores: list[DatastoreUsageOut]
     disks: list[DiskHardwareOut]
+    network_interfaces: list[NetworkInterfaceHardwareOut]
 
     @classmethod
     def from_host_info(cls, info) -> HostInfoOut:
@@ -449,6 +456,10 @@ class HostInfoOut(BaseModel):
                     used_by=d.used_by,
                 )
                 for d in info.disks
+            ],
+            network_interfaces=[
+                NetworkInterfaceHardwareOut(name=n.name, mac=n.mac, used_by=n.used_by)
+                for n in info.network_interfaces
             ],
         )
 

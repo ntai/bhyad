@@ -30,6 +30,9 @@ def test_get_host(tmp_path):
     assert isinstance(body["disks"], list)
     if body["disks"]:
         assert isinstance(body["disks"][0]["used_by"], list)
+    assert isinstance(body["network_interfaces"], list)
+    if body["network_interfaces"]:
+        assert isinstance(body["network_interfaces"][0]["used_by"], list)
 
 
 _GEOM_OUTPUT = """\
@@ -203,6 +206,55 @@ def test_list_disks_resolves_diskid_zpool_member(monkeypatch, db_session):
 
     sata = next(d for d in disks if d.device == "da0")
     assert sata.used_by == ["zpool:zroot"]
+
+
+def test_list_network_interfaces_excludes_loopback_own_bridges_and_taps(monkeypatch, db_session):
+    from app.vmbhyve.switches import Switch
+
+    fake_switch = Switch(
+        name="public",
+        type="standard",
+        bridge="vm-public",
+        ports=["igb0"],
+        vlan=None,
+        addr=None,
+        mtu=None,
+        in_use_by=[],
+    )
+    monkeypatch.setattr(host.switches, "list_switches", lambda session, paths: [fake_switch])
+
+    def fake_run(argv, **kwargs):
+        if argv == ["ifconfig", "-l"]:
+            return _FakeCompleted("lo0 igb0 igb1 tap0 vm-public\n")
+        if argv == ["ifconfig", "vm-public"]:
+            return _FakeCompleted(
+                "vm-public: flags=...\n\tmember: igb0 flags=...\n\tmember: tap0 flags=...\n"
+            )
+        if argv == ["ifconfig", "igb0"]:
+            return _FakeCompleted("igb0: flags=...\n\tether 3c:ec:ef:47:ba:34\n")
+        if argv == ["ifconfig", "igb1"]:
+            return _FakeCompleted("igb1: flags=...\n\tether 3c:ec:ef:47:ba:35\n")
+        return _FakeCompleted("")
+
+    monkeypatch.setattr(host.subprocess, "run", fake_run)
+
+    interfaces = host.list_network_interfaces(db_session, [])
+
+    # lo0 (loopback), vm-public (bhyad's own bridge), tap0 (a guest tap)
+    # are all excluded — only real candidate uplinks remain.
+    assert [i.name for i in interfaces] == ["igb0", "igb1"]
+    igb0 = next(i for i in interfaces if i.name == "igb0")
+    assert igb0.mac == "3c:ec:ef:47:ba:34"
+    assert igb0.used_by == ["switch:public"]
+    igb1 = next(i for i in interfaces if i.name == "igb1")
+    assert igb1.used_by == []
+
+
+def test_list_network_interfaces_empty_on_command_failure(monkeypatch, db_session):
+    monkeypatch.setattr(host.switches, "list_switches", lambda session, paths: [])
+    monkeypatch.setattr(host.subprocess, "run", lambda *a, **k: _FakeCompleted("", returncode=1))
+
+    assert host.list_network_interfaces(db_session, []) == []
 
 
 def test_resolve_stable_path_prefers_diskid_alias(monkeypatch):

@@ -6,7 +6,10 @@ import re
 import subprocess
 
 _MEMBER_RE = re.compile(r"^\s*member:\s+(\S+)")
-_TAP_RE = re.compile(r"^tap\d+$")
+# Public (no leading underscore) — app/host.py also uses this to tell a
+# per-guest tap apart from a real physical/uplink bridge member when
+# listing network-interface candidates for a switch's "Add port".
+TAP_RE = re.compile(r"^tap\d+$")
 _INET_RE = re.compile(r"inet (\d+\.\d+\.\d+\.\d+) netmask (0x[0-9a-fA-F]+)")
 _ARP_LINE_RE = re.compile(r"\(([\d.]+)\) at ([0-9a-fA-F:]+)")
 # A sweep fires one ping per candidate host, concurrently — cap how big a
@@ -67,7 +70,7 @@ def destroy_tap(tap: str) -> None:
     subprocess.run(["ifconfig", tap, "destroy"], capture_output=True, timeout=10)
 
 
-def _bridge_members(bridge: str) -> list[str]:
+def bridge_members(bridge: str) -> list[str]:
     output = subprocess.run(
         ["ifconfig", bridge], capture_output=True, text=True, timeout=10
     ).stdout
@@ -80,8 +83,8 @@ def _uplink_interface(bridge: str) -> str | None:
     NIC, a lagg, a vlan interface, ...). None for a switch with no such
     member (a purely internal/isolated switch, or one that just has no
     guests on it yet) — there's nothing to derive a subnet from."""
-    for member in _bridge_members(bridge):
-        if not _TAP_RE.match(member):
+    for member in bridge_members(bridge):
+        if not TAP_RE.match(member):
             return member
     return None
 
