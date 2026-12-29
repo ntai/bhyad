@@ -19,6 +19,16 @@ _DEFAULT_CONFIG_PATH = "/usr/local/etc/bhyad/bhyad.yaml"
 
 _yaml = YAML(typ="safe")
 
+# The templates/ directory at the repo root, bundled as package data
+# (pyproject.toml's `include`, confirmed landing as a sibling of app/ in
+# the installed wheel — same relative layout a git checkout already
+# has) so a fresh install has the built-in presets (debian-13,
+# ubuntu-26.04, ...) available with zero config, same as app/static/'s
+# frontend bundling in app/main.py. Always included in template_dirs
+# below; a fresh install that never configures template_dirs: at all
+# still isn't template-less.
+_BUILTIN_TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+
 
 def _config_path() -> Path:
     return Path(os.environ.get(_CONFIG_PATH_ENV, _DEFAULT_CONFIG_PATH))
@@ -177,16 +187,21 @@ class Settings:
     # on every call so a directory edit or "Sync now" doesn't need a
     # process restart to show up. No built-in presets are hardcoded in
     # Python any more — see templates/ at the repo root for the ones
-    # bhyad ships with, loaded only if template_dirs points at them.
+    # bhyad ships with; always available via template_dirs below, no
+    # config needed.
     cloud_image_presets: list[CloudImagePreset]
     # Local directories of templates/<id>/template.yaml manifests (app/
     # storage/template_repo.py's scan_templates_dir) — the non-git
-    # counterpart to template_repo_url below. Lets separate template
-    # collections (e.g. this repo's own templates/ plus a checkout of
-    # someone else's) be used side by side; a later directory's preset
-    # wins over an earlier one for the same id (see
-    # template_repo.list_local_dir_presets). Empty list if unconfigured,
-    # same "feature hidden if unconfigured" pattern as keycloak_admin/smtp.
+    # counterpart to template_repo_url below. Always starts with
+    # _BUILTIN_TEMPLATES_DIR (the repo's own templates/, bundled as
+    # package data — see that constant's own comment) so a fresh
+    # install isn't template-less; any bhyad.yaml-configured
+    # template_dirs: entries are appended after it. Lets separate
+    # template collections (e.g. a checkout of someone else's) be used
+    # side by side — a later directory's preset wins over an earlier
+    # one for the same id (see template_repo.list_local_dir_presets),
+    # so a configured entry can override a built-in template by reusing
+    # its id.
     template_dirs: list[Path]
     # Optional git repo of additional templates (app/storage/
     # template_repo.py) — None if unset, same "feature hidden if
@@ -294,7 +309,9 @@ def get_settings() -> Settings:
         if isinstance(item, dict) and item.get("id") and item.get("url") and item.get("filename")
     ]
 
-    template_dirs = [Path(p) for p in (config.get("template_dirs") or []) if p]
+    template_dirs = [_BUILTIN_TEMPLATES_DIR] + [
+        Path(p) for p in (config.get("template_dirs") or []) if p
+    ]
     template_repo_url = config.get("template_repo_url")
     public_url = config.get("public_url")
 

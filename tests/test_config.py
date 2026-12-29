@@ -146,6 +146,28 @@ def test_get_settings_reads_full_config(isolated_config):
     assert settings.cors_origins == ["https://example.com"]
 
 
+def test_get_settings_always_includes_builtin_templates_dir(isolated_config):
+    # No template_dirs: key at all — a fresh install's config, per the
+    # deploy/etc/bhyad.yaml.example sample.
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    settings = config.get_settings()
+    assert settings.template_dirs == [config._BUILTIN_TEMPLATES_DIR]
+
+
+def test_get_settings_appends_configured_template_dirs_after_builtin(isolated_config, tmp_path):
+    extra = tmp_path / "extra-templates"
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "template_dirs:\n"
+        f"  - {extra}\n"
+    )
+    settings = config.get_settings()
+    assert settings.template_dirs == [config._BUILTIN_TEMPLATES_DIR, extra]
+
+
 def test_get_settings_reads_pxe_isos(isolated_config):
     isolated_config(
         "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"

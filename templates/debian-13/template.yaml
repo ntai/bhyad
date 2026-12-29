@@ -1,0 +1,9 @@
+label: Debian 13 (trixie)
+os_family: debian
+url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+filename: debian-13-genericcloud-amd64.qcow2
+disk_size: 20G
+description: >-
+  Log in as user 'debian' with the SSH key you provide below — there is no
+  password, console login will not work. Find the VM's IP from its VNC console
+  (login banner) or your router's DHCP leases; bhyad doesn't show it yet.

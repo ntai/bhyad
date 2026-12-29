@@ -16,11 +16,22 @@ dependencies = [
 
 [tool.poetry]
 packages = [{ include = "app" }]
-# The pre-built frontend (frontend/dist/, copied here — see
-# deploy/freebsd/README.md) — bundled as package data so every install
-# path (poetry venv, plain `pip install .`, the FreeBSD port's pep517
-# build) ships it automatically, with app/main.py serving it directly.
-include = ["app/static/**/*"]
+# app/static/**/*: the pre-built frontend (frontend/dist/, copied here
+# — see deploy/freebsd/README.md), served directly by app/main.py.
+# templates/**/*: the built-in cloud-init presets (debian-13,
+# ubuntu-26.04, ...) — needs the explicit wheel format, since poetry-
+# core's default `include` only bundles a plain glob string into the
+# sdist, not the wheel, for a path outside any declared package
+# (confirmed empirically). Lands as a sibling of app/ in the installed
+# wheel, same relative layout a git checkout already has, which is
+# what lets app/config.py's _BUILTIN_TEMPLATES_DIR resolve it the same
+# way either way. Both are bundled so every install path (poetry venv,
+# plain `pip install .`, the FreeBSD port's pep517 build) ships them
+# automatically, with zero extra config.
+include = [
+    "app/static/**/*",
+    { path = "templates/**/*", format = ["wheel"] },
+]
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8.3"

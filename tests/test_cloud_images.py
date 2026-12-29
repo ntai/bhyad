@@ -276,4 +276,14 @@ def test_all_presets_includes_bundled_templates_via_template_dirs():
         auth._settings, cloud_image_presets=[], template_dirs=[repo_root / "templates"]
     )
     ids = {p.id for p in cloud_images.all_presets(s)}
-    assert {"ubuntu-24.04", "debian-12"} <= ids
+    assert {"ubuntu-24.04", "ubuntu-26.04", "debian-12", "debian-13"} <= ids
+
+
+def test_all_presets_includes_builtin_templates_by_default():
+    # Unlike the test above, this doesn't configure template_dirs at
+    # all — confirms app.config._BUILTIN_TEMPLATES_DIR (always
+    # prepended by get_settings(), see app/config.py) is enough on its
+    # own for a fresh install to have templates with zero config.
+    s = dataclasses.replace(auth._settings, cloud_image_presets=[])
+    ids = {p.id for p in cloud_images.all_presets(s)}
+    assert {"ubuntu-24.04", "ubuntu-26.04", "debian-12", "debian-13"} <= ids
