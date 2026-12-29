@@ -44,6 +44,14 @@ command_args="-f -r -P ${pidfile} -o ${bhyad_log} -t ${name} ${bhyad_dir}/.venv/
 bhyad_prestart()
 {
 	cd "${bhyad_dir}" || err 1 "cannot cd to ${bhyad_dir}"
+	# bhyve's serial console (com1) needs a null-modem device pair from
+	# this module — not loaded by default on a fresh install, and not a
+	# package dependency (it ships in the base-system kernel). Confirmed
+	# the hard way: every guest start failed until this was loaded.
+	# Idempotent if already loaded (e.g. via nmdm_load="YES" in
+	# /boot/loader.conf, which still needs setting separately for this
+	# to survive a reboot — see the main README).
+	kldload nmdm 2>/dev/null || true
 	# Starting the autostart guests can take a while (each one shells out
 	# to bhyve/ifconfig in turn) — run it in the background so it doesn't
 	# hold up the rest of boot, same as vm-bhyve's own `vm startall`.

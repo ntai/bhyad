@@ -7,7 +7,7 @@
 # so pkg actually notices there's an update.
 PORTNAME=	bhyad
 PORTVERSION=	0.1.0
-PORTREVISION=	5
+PORTREVISION=	6
 CATEGORIES=	sysutils
 
 MAINTAINER=	naoyukitai@gmail.com
@@ -39,7 +39,8 @@ RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}fastapi>=0.115:www/py-fastapi@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}pydantic2>0:devel/py-pydantic2@${PY_FLAVOR} \
 		qemu-img:emulators/qemu \
 		mkisofs:sysutils/cdrtools \
-		git:devel/git
+		git:devel/git \
+		${LOCALBASE}/share/uefi-firmware/BHYVE_UEFI.fd:sysutils/edk2
 
 # Non-Python external commands bhyad shells out to (confirmed via a
 # grep across app/ for subprocess.run/.Popen calls) that aren't part
@@ -47,6 +48,10 @@ RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}fastapi>=0.115:www/py-fastapi@${PY_FLAVOR} \
 # conversion), mkisofs (cloud-init seed ISOs), git (optional
 # template_repo_url sync — degrades gracefully without it, but the
 # point of a port is not needing a manual extra step for this either).
+# edk2 isn't a command at all, but bhyve's own -l bootrom flag needs
+# its BHYVE_UEFI.fd firmware file to start any UEFI guest — same
+# "fresh install, nothing works until this is found by hand" gap as
+# qemu-img, just a data file dependency instead of an executable one.
 # Missing qemu-img specifically is what surfaced this gap — confirmed
 # the hard way on a fresh install with none of these preinstalled.
 # Everything else bhyad calls (bhyve, bhyvectl, ifconfig, arp, ping,
