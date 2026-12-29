@@ -7,7 +7,7 @@
 # so pkg actually notices there's an update.
 PORTNAME=	bhyad
 PORTVERSION=	0.1.0
-PORTREVISION=	3
+PORTREVISION=	4
 CATEGORIES=	sysutils
 
 MAINTAINER=	naoyukitai@gmail.com
@@ -36,7 +36,22 @@ RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}fastapi>=0.115:www/py-fastapi@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}python-multipart>=0.0.9:www/py-python-multipart@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}ruamel.yaml>=0.19.1:devel/py-ruamel.yaml@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}cryptography>0:security/py-cryptography@${PY_FLAVOR} \
-		${PYTHON_PKGNAMEPREFIX}pydantic2>0:devel/py-pydantic2@${PY_FLAVOR}
+		${PYTHON_PKGNAMEPREFIX}pydantic2>0:devel/py-pydantic2@${PY_FLAVOR} \
+		qemu-img:emulators/qemu \
+		mkisofs:sysutils/cdrtools \
+		git:devel/git
+
+# Non-Python external commands bhyad shells out to (confirmed via a
+# grep across app/ for subprocess.run/.Popen calls) that aren't part
+# of the FreeBSD base system: qemu-img (cloud image qcow2->raw
+# conversion), mkisofs (cloud-init seed ISOs), git (optional
+# template_repo_url sync — degrades gracefully without it, but the
+# point of a port is not needing a manual extra step for this either).
+# Missing qemu-img specifically is what surfaced this gap — confirmed
+# the hard way on a fresh install with none of these preinstalled.
+# Everything else bhyad calls (bhyve, bhyvectl, ifconfig, arp, ping,
+# ps, pgrep, sysctl, sysrc, zfs, zpool, geom, glabel, truncate) is
+# FreeBSD base system, not a port, so no RUN_DEPENDS needed for those.
 
 USES=		python:3.12+
 USE_GITHUB=	yes

@@ -24,6 +24,13 @@ load_rc_config "$name"
 : ${bhyad_dir:="/home/ntai/admin/bhyad"}
 : ${bhyad_host:="127.0.0.1"}
 : ${bhyad_port:="8000"}
+# rc.d daemons inherit a base-system-only PATH by default — bhyad shells
+# out to qemu-img/mkisofs/git (all in /usr/local/*), which a plain
+# PATH lookup can't find otherwise. Confirmed the hard way: a correctly
+# installed qemu-img still ENOENT'd until this was set. ${name}_env is
+# rc.subr's own mechanism for this; a default here means it works
+# without an explicit `sysrc bhyad_env=...` override on every host.
+: ${bhyad_env:="PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin"}
 
 pidfile="/var/run/${name}.pid"
 bhyad_log="/var/log/${name}.log"
