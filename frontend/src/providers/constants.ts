@@ -1,10 +1,31 @@
 export const API_URL = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
 
+type FrontendConfig = {
+  keycloak_url: string;
+  keycloak_realm: string;
+  keycloak_client_id: string;
+};
+
+// Fetched once at module-load (top-level await — every module that
+// transitively imports this one, all the way up through index.tsx's own
+// render call, waits for it) so the *same* committed JS bundle
+// (app/static/, shipped by every install including the FreeBSD port)
+// resolves against whichever Keycloak its own backend is actually
+// configured for, instead of whatever got baked in via VITE_KEYCLOAK_*
+// at build time — a single build could otherwise only ever point at one
+// Keycloak origin. The VITE_KEYCLOAK_* env vars (and the hardcoded
+// defaults below) are now purely a fallback for a backend that doesn't
+// have this endpoint yet or isn't reachable.
+const frontendConfig: Partial<FrontendConfig> = await fetch(`${API_URL}/api/frontend-config`)
+  .then((r) => (r.ok ? r.json() : {}))
+  .catch(() => ({}));
+
 export const KEYCLOAK_URL =
-  import.meta.env.VITE_KEYCLOAK_URL ?? "https://auth.home.cleanwinner.com";
-export const KEYCLOAK_REALM = import.meta.env.VITE_KEYCLOAK_REALM ?? "bhyad";
+  frontendConfig.keycloak_url ?? import.meta.env.VITE_KEYCLOAK_URL ?? "https://auth.home.cleanwinner.com";
+export const KEYCLOAK_REALM =
+  frontendConfig.keycloak_realm ?? import.meta.env.VITE_KEYCLOAK_REALM ?? "bhyad";
 export const KEYCLOAK_CLIENT_ID =
-  import.meta.env.VITE_KEYCLOAK_CLIENT_ID ?? "bhyad-frontend";
+  frontendConfig.keycloak_client_id ?? import.meta.env.VITE_KEYCLOAK_CLIENT_ID ?? "bhyad-frontend";
 
 export const ROLE_VIEWER = "vm-viewer";
 export const ROLE_OPERATOR = "vm-operator";

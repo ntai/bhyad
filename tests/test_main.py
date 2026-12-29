@@ -36,6 +36,17 @@ def test_unknown_api_path_still_404s_instead_of_falling_back():
     assert resp.status_code == 404
 
 
+def test_frontend_config_derives_from_keycloak_issuer():
+    # tests/conftest.py's test config sets keycloak.issuer to this value.
+    resp = client.get("/api/frontend-config")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "keycloak_url": "https://kc.test",
+        "keycloak_realm": "bhyad",
+        "keycloak_client_id": "bhyad-frontend",
+    }
+
+
 def test_path_traversal_falls_back_to_index_instead_of_escaping(tmp_path):
     # The HTTP client itself normalizes "../" segments out of a request
     # URL before it's ever sent, so a TestClient.get() call can't

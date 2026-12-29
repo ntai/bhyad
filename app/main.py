@@ -18,6 +18,7 @@ from .api.users import router as users_router
 from .api.vms import router as vms_router
 from .config import get_settings
 from .db import get_session_factory, init_db
+from .schemas import FrontendConfigOut
 from .storage import template_repo
 from .vmbhyve.migration import sweep_import_untracked_guests
 
@@ -82,6 +83,25 @@ except template_repo.TemplateRepoError as exc:
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# Lets the committed frontend bundle (app/static/, same JS on every
+# install — see pyproject.toml's `include`) resolve the Keycloak it
+# should actually log into at page-load time, rather than whatever was
+# baked in via VITE_KEYCLOAK_* at build time — one build only ever
+# pointed at one Keycloak origin otherwise, defeating the point of
+# shipping a single generic build via the FreeBSD port. The frontend
+# client id is a fixed convention (see README's "Keycloak setup"
+# section), not something that varies per host, so it's hardcoded here
+# rather than read from config.
+_FRONTEND_CLIENT_ID = "bhyad-frontend"
+
+
+@app.get("/api/frontend-config", response_model=FrontendConfigOut)
+def frontend_config() -> FrontendConfigOut:
+    settings = get_settings()
+    url, _, realm = settings.keycloak_issuer.rpartition("/realms/")
+    return FrontendConfigOut(keycloak_url=url, keycloak_realm=realm, keycloak_client_id=_FRONTEND_CLIENT_ID)
 
 
 # The pre-built frontend (see pyproject.toml's `include` and

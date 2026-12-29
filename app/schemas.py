@@ -497,3 +497,9 @@ class DirectoryListingOut(BaseModel):
 class CreateDirectoryRequest(BaseModel):
     parent: str
     name: str
+
+
+class FrontendConfigOut(BaseModel):
+    keycloak_url: str
+    keycloak_realm: str
+    keycloak_client_id: str
