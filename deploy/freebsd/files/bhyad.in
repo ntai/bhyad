@@ -50,6 +50,11 @@ bhyad_prestart()
 	# which still needs setting separately for this to survive a
 	# reboot — see the main README).
 	kldload nmdm 2>/dev/null || true
+	# Bridges are in-memory kernel state that doesn't survive a reboot —
+	# recreate any configured switch's before autostart (or a later
+	# manual start) needs one. Fast and synchronous, unlike autostart
+	# below: guests can't start without their switch already existing.
+	"${bhyad_python}" -m app.cli ensure-switches >>"${bhyad_log}" 2>&1
 	# Starting the autostart guests can take a while (each one shells out
 	# to bhyve/ifconfig in turn) — run it in the background so it doesn't
 	# hold up the rest of boot, same as vm-bhyve's own `vm startall`.

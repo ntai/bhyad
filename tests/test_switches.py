@@ -203,3 +203,72 @@ def test_api_create_and_list(monkeypatch, tmp_path):
     resp = client.get("/api/switches", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     assert [s["name"] for s in resp.json()] == ["test"]
+
+
+class TestEnsureSwitches:
+    def test_skips_a_switch_whose_bridge_already_exists(self, tmp_path, monkeypatch):
+        (tmp_path / ".config").mkdir()
+        (tmp_path / ".config" / "system.conf").write_text(
+            'switch_list="public"\ntype_public="standard"\nports_public="em0"\n'
+        )
+        monkeypatch.setattr(netconf, "switch_interface", lambda name: "vm-public")
+        calls = []
+        monkeypatch.setattr(switches, "_create_bridge", lambda name: calls.append(name) or "vm-public")
+
+        switches.ensure_switches([tmp_path])
+
+        assert calls == []
+
+    def test_recreates_a_missing_bridge_and_its_ports(self, tmp_path, monkeypatch):
+        (tmp_path / ".config").mkdir()
+        (tmp_path / ".config" / "system.conf").write_text(
+            'switch_list="public"\ntype_public="standard"\nports_public="em0"\n'
+            'addr_public="10.0.0.1/24"\nmtu_public="9000"\n'
+        )
+        monkeypatch.setattr(netconf, "switch_interface", _raise_network_error)
+        monkeypatch.setattr(switches, "_create_bridge", lambda name: "vm-public")
+        run_calls = []
+        monkeypatch.setattr(switches, "_run", lambda args: run_calls.append(args) or "")
+        monkeypatch.setattr(switches, "_run_best_effort", lambda args: None)
+        member_calls = []
+        monkeypatch.setattr(
+            switches,
+            "_add_member",
+            lambda bridge, port, *, vlan, mtu: member_calls.append((bridge, port, vlan, mtu)),
+        )
+
+        switches.ensure_switches([tmp_path])
+
+        assert ["ifconfig", "vm-public", "group", netconf.viid_group("public")] in run_calls
+        assert ["ifconfig", "vm-public", "inet", "10.0.0.1/24"] in run_calls
+        assert ["ifconfig", "vm-public", "mtu", "9000"] in run_calls
+        assert member_calls == [("vm-public", "em0", None, "9000")]
+
+    def test_one_switch_failing_does_not_block_the_rest(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / ".config").mkdir()
+        (tmp_path / ".config" / "system.conf").write_text(
+            'switch_list="broken ok"\ntype_broken="standard"\ntype_ok="standard"\n'
+        )
+        monkeypatch.setattr(netconf, "switch_interface", _raise_network_error)
+
+        def fake_create_bridge(name):
+            if name == "broken":
+                raise RuntimeError("ifconfig exploded")
+            return "vm-ok"
+
+        monkeypatch.setattr(switches, "_create_bridge", fake_create_bridge)
+        monkeypatch.setattr(switches, "_run", lambda args: "")
+        monkeypatch.setattr(switches, "_run_best_effort", lambda args: None)
+
+        switches.ensure_switches([tmp_path])
+
+        err = capsys.readouterr().err
+        assert "broken" in err
+        assert "ifconfig exploded" in err
+
+    def test_no_switches_configured_is_a_no_op(self, tmp_path):
+        switches.ensure_switches([tmp_path])
+
+
+def _raise_network_error(name):
+    raise netconf.NetworkError(f"no bridge found for switch {name!r}")

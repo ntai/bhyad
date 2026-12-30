@@ -8,10 +8,23 @@ from __future__ import annotations
 
 import sys
 
+from .config import get_settings
 from .db import get_session_factory
 from .storage import guests as storage_guests
-from .vmbhyve import actions
+from .vmbhyve import actions, switches
 from .vmbhyve.guest import GuestStatus, list_guests
+
+
+def ensure_switches() -> None:
+    """Recreates any configured switch's bridge that doesn't currently
+    exist — run before autostart below, since an autostart (or later,
+    manually-started) guest needs its switch's bridge to already be
+    there. Bridges are in-memory kernel state that doesn't survive a
+    reboot; nothing else recreates them. See
+    vmbhyve.switches.ensure_switches's own docstring — confirmed the
+    hard way when a host reboot left every switch bridge-less and a
+    manual VM start failed with "no bridge found"."""
+    switches.ensure_switches(get_settings().datastore_paths)
 
 
 def autostart() -> None:
@@ -58,7 +71,7 @@ def stopall() -> None:
 
 
 def main() -> None:
-    commands = {"autostart": autostart, "stopall": stopall}
+    commands = {"ensure-switches": ensure_switches, "autostart": autostart, "stopall": stopall}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         print(f"usage: python -m app.cli {{{'|'.join(commands)}}}", file=sys.stderr)
         raise SystemExit(2)

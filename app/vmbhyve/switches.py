@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -104,6 +105,42 @@ def list_switches(session: Session, datastore_paths: list[Path]) -> list[Switch]
             )
         )
     return switches
+
+
+def ensure_switches(datastore_paths: list[Path]) -> None:
+    """Recreates any configured switch's bridge that doesn't currently
+    exist — bridge(4) interfaces are in-memory kernel state that doesn't
+    survive a reboot, unlike system.conf itself, and nothing else
+    recreates them automatically (vm-bhyve's own rc.d script has an
+    equivalent `vm switch init` step at boot; bhyad didn't, until a real
+    reboot surfaced it — see app/cli.py's ensure_switches, called from
+    bhyad_prestart before autostart). Safe to call unconditionally on
+    every boot: a switch whose bridge already exists is left alone, and
+    one switch's failure doesn't block the rest."""
+    datastore_path = datastore_paths[0]
+    config = _load_system_conf(datastore_path)
+    for name in _token_list(config.get("switch_list", "")):
+        try:
+            netconf.switch_interface(name)
+            continue
+        except netconf.NetworkError:
+            pass
+
+        try:
+            bridge = _create_bridge(name)
+            _run(["ifconfig", bridge, "group", netconf.viid_group(name)])
+            _run_best_effort(["ifconfig", bridge, "link", "random"])
+            addr = config.get(f"addr_{name}")
+            if addr:
+                _run(["ifconfig", bridge, "inet", addr])
+            mtu = config.get(f"mtu_{name}")
+            if mtu:
+                _run(["ifconfig", bridge, "mtu", mtu])
+            for port in _token_list(config.get(f"ports_{name}", "")):
+                _add_member(bridge, port, vlan=config.get(f"vlan_{name}"), mtu=mtu)
+            print(f"bhyad: ensure-switches: recreated bridge for switch {name!r}")
+        except RuntimeError as exc:
+            print(f"bhyad: ensure-switches: failed to recreate switch {name!r}: {exc}", file=sys.stderr)
 
 
 def _create_bridge(name: str) -> str:

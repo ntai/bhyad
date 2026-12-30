@@ -3,10 +3,20 @@ from __future__ import annotations
 import pytest
 
 from app import cli
+from app.config import get_settings
 from app.db import get_session_factory
 from app.storage import guests as storage_guests
-from app.vmbhyve import actions
+from app.vmbhyve import actions, switches
 from tests.conftest import insert_guest
+
+
+def test_ensure_switches_delegates_to_vmbhyve_switches(monkeypatch):
+    calls = []
+    monkeypatch.setattr(switches, "ensure_switches", lambda paths: calls.append(paths))
+
+    cli.ensure_switches()
+
+    assert calls == [get_settings().datastore_paths]
 
 
 @pytest.fixture
