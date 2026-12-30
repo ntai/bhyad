@@ -14,6 +14,7 @@ _config_path.write_text(
     "  audience: bhyad-api\n"
     "database:\n"
     '  url: "sqlite:///:memory:"\n'
+    'public_url: "https://bhyad.test"\n'
 )
 os.environ.setdefault("BHYAD_CONFIG", str(_config_path))
 

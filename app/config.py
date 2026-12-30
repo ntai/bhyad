@@ -284,6 +284,8 @@ def get_settings() -> Settings:
     if auth_backend not in ("keycloak", "local"):
         raise RuntimeError(f"auth.backend must be 'keycloak' or 'local' in {path_str}, got {auth_backend!r}")
 
+    public_url = config.get("public_url")
+
     issuer = audience = jwks_url = None
     local_auth_secret = None
     if auth_backend == "keycloak":
@@ -294,6 +296,13 @@ def get_settings() -> Settings:
             raise RuntimeError(
                 f"keycloak.issuer and keycloak.audience are required in {path_str} "
                 "(e.g. issuer: https://keycloak.example.com/realms/bhyad, audience: bhyad-api)"
+            )
+        if not public_url:
+            raise RuntimeError(
+                f"public_url is required in {path_str} when auth.backend is 'keycloak' — the "
+                "backend-for-frontend OAuth2 flow (app/keycloak_oauth.py) needs its own "
+                "externally-reachable base URL to register as Keycloak's redirect_uri/"
+                "post_logout_redirect_uri (e.g. public_url: \"https://bhyad.example.com\")"
             )
         jwks_url = keycloak.get("jwks_url") or f"{issuer}/protocol/openid-connect/certs"
     else:
@@ -360,7 +369,6 @@ def get_settings() -> Settings:
         Path(p) for p in (config.get("template_dirs") or []) if p
     ]
     template_repo_url = config.get("template_repo_url")
-    public_url = config.get("public_url")
 
     server = config.get("server") or {}
     host = server.get("host", "127.0.0.1")

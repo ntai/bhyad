@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 
-from .. import auth_local
+from .. import auth_local, keycloak_oauth
 from ..auth import SESSION_COOKIE, User, get_current_user
 from ..config import Settings, get_settings
 from ..schemas import LoginRequest, LoginResponse, UserMeOut
@@ -57,18 +58,42 @@ def login(payload: LoginRequest, response: Response) -> LoginResponse:
 
 
 @router.post("/refresh", response_model=LoginResponse)
-def refresh(response: Response, user: User = Depends(get_current_user)) -> LoginResponse:
-    _require_local_backend()
+def refresh(request: Request, response: Response, user: User = Depends(get_current_user)) -> LoginResponse:
     settings = get_settings()
-    token = auth_local.refresh_token(user.subject, settings)
-    _set_session_cookies(response, token, settings)
+    if settings.auth_backend == "local":
+        token = auth_local.refresh_token(user.subject, settings)
+        _set_session_cookies(response, token, settings)
+        return LoginResponse(access_token=token)
+
+    refresh_token = request.cookies.get(keycloak_oauth.REFRESH_COOKIE)
+    if not refresh_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="no refresh token available")
+    try:
+        token = keycloak_oauth.refresh_session(refresh_token, response, settings)
+    except keycloak_oauth.KeycloakOAuthError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     return LoginResponse(access_token=token)
 
 
-@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(response: Response) -> None:
-    response.delete_cookie(SESSION_COOKIE, path="/")
-    response.delete_cookie(CSRF_COOKIE, path="/")
+@router.get("/logout")
+def logout(request: Request) -> RedirectResponse:
+    # A GET, not a POST: under the keycloak backend this has to end in a
+    # real browser navigation to Keycloak's own end-session endpoint (an
+    # external origin — fetch can't do that), so the frontend triggers
+    # this the same way for both backends (window.location.assign), and
+    # a top-level GET navigation is exactly what doesn't need the CSRF
+    # check the mutating methods get (see app/main.py).
+    settings = get_settings()
+    if settings.auth_backend == "keycloak":
+        id_token = request.cookies.get(keycloak_oauth.ID_TOKEN_COOKIE)
+        redirect = RedirectResponse(url=keycloak_oauth.end_session_redirect_url(id_token, settings))
+        redirect.delete_cookie(keycloak_oauth.REFRESH_COOKIE, path="/api/auth")
+        redirect.delete_cookie(keycloak_oauth.ID_TOKEN_COOKIE, path="/api/auth")
+    else:
+        redirect = RedirectResponse(url="/login")
+    redirect.delete_cookie(SESSION_COOKIE, path="/")
+    redirect.delete_cookie(CSRF_COOKIE, path="/")
+    return redirect
 
 
 @router.get("/me", response_model=UserMeOut)

@@ -1,32 +1,21 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import type { paths } from "../types/openapi";
-import { API_URL, AUTH_BACKEND } from "./constants";
-import { keycloak } from "./keycloak";
+import { API_URL } from "./constants";
 import { getCsrfToken } from "./csrf";
 
 const _MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Identical for both backends now — the session itself is an httpOnly
+// cookie the browser attaches automatically (credentials: "include"
+// below); the only thing this middleware does is echo the one
+// deliberately-readable cookie back as a header, which the CSRF
+// middleware in app/main.py requires for any mutating request
+// authenticated via cookie (see app/api/auth.py, csrf.ts).
 const authMiddleware: Middleware = {
   async onRequest({ request }) {
-    if (AUTH_BACKEND === "local") {
-      // The session itself is an httpOnly cookie the browser attaches
-      // automatically (credentials: "include" below) — nothing to do
-      // here except echo the one cookie that's deliberately readable,
-      // as the CSRF middleware in app/main.py requires for any mutating
-      // request authenticated this way (see app/api/auth.py, csrf.ts).
-      if (_MUTATING_METHODS.has(request.method)) {
-        const csrf = getCsrfToken();
-        if (csrf) request.headers.set("X-CSRF-Token", csrf);
-      }
-      return request;
-    }
-    if (keycloak.authenticated) {
-      // Refreshes if the token expires within 30s; throws if the refresh
-      // token itself is no longer valid, which we treat as "logged out".
-      await keycloak.updateToken(30).catch(() => keycloak.clearToken());
-      if (keycloak.token) {
-        request.headers.set("Authorization", `Bearer ${keycloak.token}`);
-      }
+    if (_MUTATING_METHODS.has(request.method)) {
+      const csrf = getCsrfToken();
+      if (csrf) request.headers.set("X-CSRF-Token", csrf);
     }
     return request;
   },

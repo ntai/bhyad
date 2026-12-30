@@ -1,6 +1,5 @@
 import type { AuthProvider } from "@refinedev/core";
 import { API_URL } from "./constants";
-import { getCsrfToken } from "./csrf";
 
 type Me = { subject: string; username: string | null; roles: string[] };
 
@@ -25,12 +24,12 @@ export const authProvider: AuthProvider = {
     return { success: true, redirectTo: "/" };
   },
   logout: async () => {
-    await fetch(`${API_URL}/api/auth/logout`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "X-CSRF-Token": getCsrfToken() ?? "" },
-    }).catch(() => undefined);
-    return { success: true, redirectTo: "/login" };
+    // GET, not a fetch — app/api/auth.py's /logout is a real page
+    // navigation under either backend now (the keycloak one ends in a
+    // cross-origin redirect to Keycloak's own end-session endpoint,
+    // which a fetch can't do), so both backends use the same mechanism.
+    window.location.assign(`${API_URL}/api/auth/logout`);
+    return { success: true };
   },
   onError: async (error) => {
     // 401 means the session cookie itself is gone/invalid/expired — there's

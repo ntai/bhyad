@@ -111,6 +111,7 @@ keycloak:
 | `keycloak.audience` | yes, if `backend: keycloak` | — | The Keycloak client ID access tokens must carry in `aud` |
 | `keycloak.jwks_url` | no | `{issuer}/protocol/openid-connect/certs` | Override if your JWKS endpoint isn't the standard Keycloak path |
 | `roles.operator` | no | `vm-operator` | (keycloak backend only) Realm/client role required for access |
+| `public_url` | yes, if `backend: keycloak` | — | This deployment's externally-reachable base URL, e.g. `https://bhyad.example.com` — required as Keycloak's `redirect_uri`/`post_logout_redirect_uri` target; also what a preset-deployed guest's cloud-init seed ISO "calls home" to, if set, regardless of auth backend |
 | `cors_origins` | no | `[http://localhost:5173, http://127.0.0.1:5173]` | Allowed origins for the separate Vite dev server |
 | `keycloak_admin.username`/`password` | no | — | Real Keycloak user (master realm, password grant) the Users portal authenticates as to call Keycloak's Admin API |
 | `smtp.host`/`port`/`from` | no | — | Pushed into the realm's SMTP settings at startup, so Keycloak can send password-reset emails the Users portal triggers |
@@ -304,9 +305,16 @@ bhyad supports two auth backends, chosen with `auth.backend` in
   the normal FreeBSD way.
 
 - **`keycloak`** (the default, for an existing Keycloak install, or
-  multiple bhyad hosts sharing one identity provider): OAuth2 bearer
-  tokens issued by a Keycloak realm — see [Keycloak setup](#keycloak-setup)
-  below.
+  multiple bhyad hosts sharing one identity provider) — see
+  [Keycloak setup](#keycloak-setup) below. The browser never talks to
+  Keycloak directly: bhyad's own backend performs the whole
+  Authorization Code + PKCE exchange itself (`app/keycloak_oauth.py`,
+  `GET /api/auth/keycloak/login`/`callback`) and hands the browser the
+  same kind of `httpOnly` session cookie the local backend does — a
+  "backend for frontend" pattern, same idea as Proxmox's own ticket
+  cookie. This needs `public_url` set in `bhyad.yaml` (see
+  [Configuration](#configuration)) — it's what gets registered as
+  Keycloak's `redirect_uri`/`post_logout_redirect_uri`.
 
 ### Browser sessions: httpOnly cookies, not bearer tokens in storage
 
@@ -353,15 +361,19 @@ kcadm.sh set-password -r bhyad --username alice --new-password <password>
 kcadm.sh add-roles -r bhyad --uusername alice --rolename vm-operator
 ```
 
-The frontend needs its **own** public client (`bhyad-frontend`, Authorization
+bhyad's own backend needs its **own** public client (`bhyad-frontend`, Authorization
 Code + PKCE, no client secret) — and critically, its **own copy of the
 audience mapper**. A client's protocol mappers only shape tokens issued
 *through that client*; `bhyad-api`'s mapper above only affects tokens from
 direct grants against `bhyad-api` itself (handy for the curl example
-below), not the ones real users get by logging in through the frontend.
+below), not the ones real users get by logging in through the browser.
 Forgetting this mapper on the frontend client is an easy miss — every
 browser-based login will 401 with "invalid token: Invalid audience" even
-though `bhyad-api`'s own mapper is configured correctly:
+though `bhyad-api`'s own mapper is configured correctly. The redirect URI
+is bhyad's own backend callback, not the SPA's root — a wildcard
+(`https://bhyad.example.com/*`, as below) already covers
+`/api/auth/keycloak/callback` too, so there's nothing extra to add
+there if it's already set up this way:
 
 ```sh
 FID=$(kcadm.sh create clients -r bhyad -s clientId=bhyad-frontend \

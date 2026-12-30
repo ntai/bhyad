@@ -4,7 +4,6 @@ type FrontendConfig = {
   auth_backend: "keycloak" | "local";
   keycloak_url: string | null;
   keycloak_realm: string | null;
-  keycloak_client_id: string | null;
 };
 
 // Fetched once at module-load (top-level await — every module that
@@ -25,8 +24,6 @@ export const KEYCLOAK_URL =
   frontendConfig.keycloak_url ?? import.meta.env.VITE_KEYCLOAK_URL ?? "https://auth.home.cleanwinner.com";
 export const KEYCLOAK_REALM =
   frontendConfig.keycloak_realm ?? import.meta.env.VITE_KEYCLOAK_REALM ?? "bhyad";
-export const KEYCLOAK_CLIENT_ID =
-  frontendConfig.keycloak_client_id ?? import.meta.env.VITE_KEYCLOAK_CLIENT_ID ?? "bhyad-frontend";
 
 // Which auth backend bhyad's own API is configured for (app/config.py's
 // auth.backend) — selects between providers/auth-keycloak.ts and

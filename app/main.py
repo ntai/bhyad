@@ -10,7 +10,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import keycloak_admin
 from .api.auth import CSRF_COOKIE
 from .api.auth import router as auth_router
-from .auth import SESSION_COOKIE
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
@@ -19,8 +18,10 @@ from .api.settings import router as settings_router
 from .api.switches import router as switches_router
 from .api.users import router as users_router
 from .api.vms import router as vms_router
+from .auth import SESSION_COOKIE
 from .config import get_settings
 from .db import get_session_factory, init_db
+from .keycloak_oauth import router as keycloak_oauth_router
 from .schemas import FrontendConfigOut
 from .storage import template_repo
 from .vmbhyve.migration import sweep_import_untracked_guests
@@ -68,6 +69,7 @@ async def _csrf_protect(request: Request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(keycloak_oauth_router)
 app.include_router(vms_router)
 app.include_router(isos_router)
 app.include_router(presets_router)

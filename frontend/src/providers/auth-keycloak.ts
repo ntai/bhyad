@@ -1,57 +1,53 @@
 import type { AuthProvider } from "@refinedev/core";
-import { initKeycloak, keycloak } from "./keycloak";
+import { API_URL } from "./constants";
+
+type Me = { subject: string; username: string | null; roles: string[] };
+
+async function _fetchMe(): Promise<Me | null> {
+  const resp = await fetch(`${API_URL}/api/auth/me`, { credentials: "include" }).catch(() => undefined);
+  if (!resp?.ok) return null;
+  return resp.json();
+}
 
 export const authProvider: AuthProvider = {
   login: async () => {
-    await keycloak.login({ redirectUri: window.location.href });
+    // Full navigation, not a fetch — this has to end in a redirect to
+    // Keycloak's own origin (app/keycloak_oauth.py's GET
+    // /api/auth/keycloak/login), which a same-origin fetch can't do.
+    // bhyad's own backend now owns the entire Authorization Code+PKCE
+    // exchange (a "backend for frontend" pattern) — the browser never
+    // talks to Keycloak directly any more, no keycloak-js involved.
+    const next = encodeURIComponent(window.location.pathname + window.location.search);
+    window.location.assign(`${API_URL}/api/auth/keycloak/login?next=${next}`);
     return { success: true };
   },
   logout: async () => {
-    await keycloak.logout({ redirectUri: window.location.origin });
+    // Also a full navigation — logging out ends in a redirect to
+    // Keycloak's end-session endpoint (another external origin) after
+    // bhyad's own cookies are cleared, see app/api/auth.py's /logout.
+    window.location.assign(`${API_URL}/api/auth/logout`);
     return { success: true };
   },
   onError: async (error) => {
+    // 401 means the session cookie itself is gone/invalid/expired —
+    // there's no client-readable token to proactively refresh against
+    // any more (the cookie is httpOnly), so this just sends the user
+    // back to log in again.
     const statusCode = (error as { statusCode?: number })?.statusCode;
-    // 401 means the token itself is gone/invalid (see client.ts's
-    // authMiddleware — it only happens after a refresh attempt already
-    // failed and cleared the token); 403 means a valid, still-logged-in
-    // user just lacks the role for this action, which isn't a session
-    // problem and shouldn't force any kind of logout/redirect.
     if (statusCode === 401) {
-      keycloak.clearToken();
-      // `logout: true` would make Refine call authProvider.logout(), which
-      // redirects through Keycloak's own /logout endpoint — pointless here
-      // (the token's already gone) and actively broken: Keycloak only skips
-      // its "do you want to log out?" confirmation when given an
-      // id_token_hint, which clearToken() above just erased, so it shows
-      // the confirmation instead. A hard reload straight to /login sidesteps
-      // Keycloak's logout endpoint entirely and also resets keycloak.ts's
-      // module-level init promise and Refine's cached identity/check
-      // queries in one shot, rather than needing each unwound by hand.
       window.location.assign("/login");
       return { logout: false, error };
     }
     return { error };
   },
   check: async () => {
-    const authenticated = await initKeycloak();
-    if (authenticated) {
-      return { authenticated: true };
-    }
-    return {
-      authenticated: false,
-      logout: false,
-      redirectTo: undefined,
-    };
+    if (await _fetchMe()) return { authenticated: true };
+    return { authenticated: false, logout: false, redirectTo: "/login" };
   },
   getIdentity: async () => {
-    if (!keycloak.authenticated) return null;
-    const profile = await keycloak.loadUserProfile().catch(() => undefined);
-    return {
-      id: keycloak.subject,
-      name: profile?.username ?? keycloak.tokenParsed?.preferred_username,
-      roles: keycloak.realmAccess?.roles ?? [],
-    };
+    const me = await _fetchMe();
+    if (!me) return null;
+    return { id: me.subject, name: me.username ?? me.subject, roles: me.roles };
   },
-  getPermissions: async () => keycloak.realmAccess?.roles ?? [],
+  getPermissions: async () => (await _fetchMe())?.roles ?? [],
 };

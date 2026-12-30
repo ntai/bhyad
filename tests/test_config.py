@@ -18,6 +18,8 @@ from app import config
 # init_db() has run).
 
 _SQLITE_URL_LINE = '  url: "sqlite:///:memory:"\n'
+_PUBLIC_URL_LINE = 'public_url: "https://bhyad.test"\n'
+_KEYCLOAK_BLOCK = "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n" + _PUBLIC_URL_LINE
 
 
 def test_vm_dirs_from_db_returns_none_when_unset():
@@ -73,14 +75,14 @@ def test_get_settings_requires_keycloak_fields(isolated_config):
 
 
 def test_get_settings_requires_database_url(isolated_config):
-    isolated_config("keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n")
+    isolated_config(_KEYCLOAK_BLOCK)
     with pytest.raises(RuntimeError, match="database.url"):
         config.get_settings()
 
 
 def test_get_settings_defaults_roles_and_cors(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE
     )
     settings = config.get_settings()
@@ -93,7 +95,7 @@ def test_get_settings_defaults_roles_and_cors(isolated_config):
 
 def test_get_settings_reads_server_host_and_port(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "server:\n"
         "  host: 0.0.0.0\n"
         "  port: 9000\n"
@@ -105,7 +107,7 @@ def test_get_settings_reads_server_host_and_port(isolated_config):
 
 def test_get_settings_cookie_secure_defaults_true(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE
     )
     assert config.get_settings().cookie_secure is True
@@ -113,7 +115,7 @@ def test_get_settings_cookie_secure_defaults_true(isolated_config):
 
 def test_get_settings_cookie_secure_can_be_disabled(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "server:\n"
         "  cookie_secure: false\n"
     )
@@ -162,7 +164,7 @@ def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
     # keycloak_admin/smtp are optional — absent in a fresh bhyad.yaml, the
     # rest of the app (and the test suite's own config) must still work.
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE
     )
     settings = config.get_settings()
@@ -174,7 +176,7 @@ def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
 
 def test_get_settings_reads_keycloak_admin_and_smtp(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "keycloak_admin:\n"
         "  username: bhyad-admin\n"
         "  password: s3cret\n"
@@ -206,7 +208,7 @@ def test_get_settings_reads_full_config(isolated_config):
         "  viewer: custom-viewer\n"
         "  operator: custom-operator\n"
         "cors_origins:\n"
-        "  - https://example.com\n"
+        "  - https://example.com\n" + _PUBLIC_URL_LINE
     )
     settings = config.get_settings()
     assert settings.keycloak_jwks_url == "https://kc.test/custom-jwks"
@@ -218,7 +220,7 @@ def test_get_settings_always_includes_builtin_templates_dir(isolated_config):
     # No template_dirs: key at all — a fresh install's config, per the
     # deploy/etc/bhyad.yaml.example sample.
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE
     )
     settings = config.get_settings()
@@ -228,7 +230,7 @@ def test_get_settings_always_includes_builtin_templates_dir(isolated_config):
 def test_get_settings_appends_configured_template_dirs_after_builtin(isolated_config, tmp_path):
     extra = tmp_path / "extra-templates"
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "template_dirs:\n"
         f"  - {extra}\n"
     )
@@ -238,7 +240,7 @@ def test_get_settings_appends_configured_template_dirs_after_builtin(isolated_co
 
 def test_get_settings_reads_pxe_isos(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "pxe_isos:\n"
         "  - label: netboot.xyz (menu)\n"
         "    url: https://boot.netboot.xyz/ipxe/netboot.xyz.iso\n"
@@ -257,7 +259,7 @@ def test_get_settings_reads_pxe_isos(isolated_config):
 
 def test_get_settings_skips_malformed_pxe_iso_entries(isolated_config):
     isolated_config(
-        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        _KEYCLOAK_BLOCK +
         "database:\n" + _SQLITE_URL_LINE + "pxe_isos:\n"
         "  - label: missing filename\n"
         "    url: https://example.com/no-filename.iso\n"

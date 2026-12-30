@@ -45,12 +45,20 @@ def test_refresh_requires_a_token_even_under_keycloak_backend():
 
 
 def test_logout_clears_cookies():
-    resp = client.post(
+    # GET, not POST — this has to end in a real browser navigation under
+    # the keycloak backend (to an external origin), so both backends use
+    # the same window.location.assign mechanism; a top-level GET is also
+    # naturally exempt from the CSRF middleware (see app/main.py). The
+    # global test app is keycloak-backed (conftest's BHYAD_CONFIG), so
+    # this redirects to Keycloak's own end-session endpoint — see
+    # TestAuthLocalModule for the local-backend ("/login") case.
+    resp = client.get(
         "/api/auth/logout",
         cookies={"bhyad_session": "x", "bhyad_csrf": "y"},
-        headers={"X-CSRF-Token": "y"},
+        follow_redirects=False,
     )
-    assert resp.status_code == 204
+    assert resp.status_code in (302, 307)
+    assert resp.headers["location"].startswith("https://kc.test/realms/bhyad/protocol/openid-connect/logout?")
     set_cookie_headers = resp.headers.get_list("set-cookie")
     assert any(h.startswith("bhyad_session=") and "Max-Age=0" in h for h in set_cookie_headers)
     assert any(h.startswith("bhyad_csrf=") and "Max-Age=0" in h for h in set_cookie_headers)
@@ -227,6 +235,11 @@ class TestAuthApiRoutes:
     def test_refresh_reissues_for_authenticated_subject(self, local_settings, monkeypatch):
         monkeypatch.setattr(auth_api, "get_settings", lambda: local_settings)
         fake_user = auth.User(subject="alice", username="alice", roles=frozenset({local_settings.role_operator}))
-        result = auth_api.refresh(Response(), user=fake_user)
+        result = auth_api.refresh(None, Response(), user=fake_user)
         claims = auth_local.decode_token(result.access_token, local_settings)
         assert claims["sub"] == "alice"
+
+    def test_logout_redirects_to_login_under_local_backend(self, local_settings, monkeypatch):
+        monkeypatch.setattr(auth_api, "get_settings", lambda: local_settings)
+        redirect = auth_api.logout(request=None)
+        assert redirect.headers["location"] == "/login"
