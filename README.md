@@ -183,11 +183,20 @@ serves whatever's in `app/static/` (falling back to `index.html` for client-side
 gated on that directory actually existing. It's a pre-built copy of `frontend/dist/`, committed
 to the repo rather than built at install time, since there's no Node/npm build step available in
 a FreeBSD port build (see `deploy/freebsd/README.md`); `pyproject.toml`'s `include` bundles it
-into the installed package automatically either way. Production on `bhyad.home.cleanwinner.com`
-still uses nginx to serve `frontend/dist/` and reverse-proxy `/api/` instead — nginx intercepts
-every request before it would reach this route, so the two don't conflict — but a bare install
-with nothing in front of it (e.g. a fresh FreeBSD port install with no nginx set up) now works
-out of the box on `:8000` alone.
+into the installed package automatically either way. A bare install with nothing in front of it
+(e.g. a fresh FreeBSD port install with no nginx set up) works out of the box on `:8000` alone.
+
+If something *does* front it (production on `bhyad.home.cleanwinner.com` uses nginx — see
+`deploy/nginx/bhyad.home.cleanwinner.com`), proxy **everything** to bhyad rather than trying to
+serve the UI separately from its own static root — a previous version of that vhost did exactly
+that (a second, independently-deployed copy of the frontend build) and it's an easy way to end up
+silently serving a stale build days after the real one moved on. Whatever's in front also needs a
+large enough response-header buffer: under the `keycloak` auth backend, `/api/auth/keycloak/callback`
+sets four cookies at once (`bhyad_session`/`_refresh`/`_id_token`/`_csrf`) carrying real Keycloak
+JWTs, and nginx's own default `proxy_buffer_size` (one memory page, 4k) isn't enough — it fails
+with "upstream sent too big header" and 502s the request even though bhyad's own response already
+succeeded. The deployed vhost sets `proxy_buffer_size 16k; proxy_buffers 4 16k;` to cover this;
+any other reverse proxy in front of a `keycloak`-backend deployment needs the equivalent.
 
 ## Running as a daemon
 
