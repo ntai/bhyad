@@ -1,12 +1,20 @@
-# Reverse proxy + static vhost for pharaoh's nginx — fronts the bhyad
-# project at bhyad.home.cleanwinner.com:
-#   - / serves the built React admin UI (frontend/, `npm run build`),
-#     deployed to /zfssd1/bhyad-ui (same convention as /zfssd1/dashboard
-#     — world-readable, since /home/ntai itself is 700 and unreachable by
-#     the www user nginx runs as).
-#   - /api/, /docs, /openapi.json, /redoc, /healthz proxy to the FastAPI
-#     backend on 127.0.0.1:8000 (see Makefile's `run` target — it only
-#     binds loopback, so this vhost is the only way in from the LAN).
+# Reverse proxy vhost for pharaoh's nginx — fronts the bhyad project at
+# bhyad.home.cleanwinner.com. Everything proxies to the FastAPI backend
+# on 127.0.0.1:8000 (see Makefile's `run` target — it only binds
+# loopback, so this vhost is the only way in from the LAN), including
+# the UI itself: app/main.py's own catch-all route already serves the
+# built frontend (app/static/, same bundle rsynced there after
+# `npm run build`) with SPA-fallback behavior, so there's no separate
+# static root to keep in sync here any more.
+#
+# A previous version of this vhost served the UI directly from
+# /zfssd1/bhyad-ui (nginx's own `root`, world-readable workaround for
+# /home/ntai being 700 and unreachable by the www user nginx runs as) —
+# dropped because it's a second copy of the same build that's easy to
+# forget to redeploy (confirmed the hard way: a login flow change landed
+# in app/static/ and the real site kept serving an unrelated stale
+# build from days earlier). /zfssd1/bhyad-ui itself is left in place,
+# just unused now.
 #
 # Serving UI and API from the same origin means the browser's requests to
 # /api/* are same-origin — no CORS involved for this path (CORS is still
@@ -17,9 +25,6 @@
 #
 # Cert: reuses the existing *.home.cleanwinner.com wildcard cert, same as
 # every other home.cleanwinner.com vhost on this host — no new cert needed.
-#
-# Redeploy the UI after a frontend change:
-#   cd frontend && npm run build && rm -rf /zfssd1/bhyad-ui/* && cp -r dist/* /zfssd1/bhyad-ui/
 
 server {
 	listen 443 ssl;
@@ -35,19 +40,11 @@ server {
 	ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
 	ssl_prefer_server_ciphers off;
 
-	root /zfssd1/bhyad-ui;
-	index index.html;
-
-	location ~ ^/(api/|docs|openapi.json|redoc|healthz) {
+	location / {
 		proxy_pass http://127.0.0.1:8000;
 		proxy_set_header Host              $host;
 		proxy_set_header X-Real-IP         $remote_addr;
 		proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
-	}
-
-	location / {
-		# SPA client-side routing: let react-router handle unknown paths.
-		try_files $uri /index.html;
 	}
 }
