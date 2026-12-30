@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import jwt
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
 
 from app import auth, auth_local
@@ -42,6 +42,83 @@ def test_refresh_requires_a_token_even_under_keycloak_backend():
     # route's own "backend must be local" guard is even reached.
     resp = client.post("/api/auth/refresh")
     assert resp.status_code == 401
+
+
+def test_logout_clears_cookies():
+    resp = client.post(
+        "/api/auth/logout",
+        cookies={"bhyad_session": "x", "bhyad_csrf": "y"},
+        headers={"X-CSRF-Token": "y"},
+    )
+    assert resp.status_code == 204
+    set_cookie_headers = resp.headers.get_list("set-cookie")
+    assert any(h.startswith("bhyad_session=") and "Max-Age=0" in h for h in set_cookie_headers)
+    assert any(h.startswith("bhyad_csrf=") and "Max-Age=0" in h for h in set_cookie_headers)
+
+
+def test_me_returns_identity_from_bearer_token():
+    from tests.conftest import make_token
+
+    token = make_token(["vm-operator"], username="alice", subject="alice-id")
+    resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    assert resp.json() == {"subject": "alice-id", "username": "alice", "roles": ["vm-operator"]}
+
+
+def test_me_requires_auth():
+    resp = client.get("/api/auth/me")
+    assert resp.status_code == 401
+
+
+class TestCsrfMiddleware:
+    def test_blocks_cookie_authenticated_mutation_without_header(self):
+        resp = client.post(
+            "/api/switches",
+            json={"name": "test-switch"},
+            cookies={"bhyad_session": "whatever", "bhyad_csrf": "token-abc"},
+        )
+        assert resp.status_code == 403
+        assert "CSRF" in resp.json()["detail"]
+
+    def test_blocks_cookie_authenticated_mutation_with_mismatched_header(self):
+        resp = client.post(
+            "/api/switches",
+            json={"name": "test-switch"},
+            cookies={"bhyad_session": "whatever", "bhyad_csrf": "token-abc"},
+            headers={"X-CSRF-Token": "token-does-not-match"},
+        )
+        assert resp.status_code == 403
+        assert "CSRF" in resp.json()["detail"]
+
+    def test_allows_matching_csrf_header_through_to_normal_auth_check(self):
+        # No valid session, so this still fails — just not with the CSRF
+        # error, proving the middleware let it through to get_current_user.
+        resp = client.post(
+            "/api/switches",
+            json={"name": "test-switch"},
+            cookies={"bhyad_session": "whatever", "bhyad_csrf": "token-abc"},
+            headers={"X-CSRF-Token": "token-abc"},
+        )
+        assert resp.status_code == 401
+
+    def test_bearer_header_requests_skip_csrf_check_entirely(self):
+        from tests.conftest import make_token
+
+        token = make_token(["vm-operator"])
+        # No CSRF cookie/header at all — must not 403 for that reason (a
+        # real failure here would be a 422/other validation error from the
+        # switch payload, not a CSRF rejection).
+        resp = client.post(
+            "/api/switches", json={"name": "a-very-invalid-name!!"}, headers={"Authorization": f"Bearer {token}"}
+        )
+        assert resp.status_code != 403
+
+    def test_login_itself_is_never_csrf_blocked(self):
+        # No session cookie exists yet at login time, so there's nothing
+        # to have echoed back — this is exercised implicitly by every
+        # other local-backend login test, confirmed explicitly here too.
+        resp = client.post("/api/auth/login", json={"username": "alice", "password": "x"})
+        assert resp.status_code == 404  # local-only route, global test app is keycloak-backed — not 403
 
 
 class TestAuthLocalModule:
@@ -123,7 +200,7 @@ class TestAuthApiRoutes:
         monkeypatch.setattr(auth_api, "get_settings", lambda: local_settings)
         monkeypatch.setattr(auth_local, "pam_authenticate", lambda u, p, s: False)
         with pytest.raises(HTTPException) as exc_info:
-            auth_api.login(LoginRequest(username="alice", password="wrong"))
+            auth_api.login(LoginRequest(username="alice", password="wrong"), Response())
         assert exc_info.value.status_code == 401
 
     def test_login_rejects_user_not_in_group(self, local_settings, monkeypatch):
@@ -131,21 +208,25 @@ class TestAuthApiRoutes:
         monkeypatch.setattr(auth_local, "pam_authenticate", lambda u, p, s: True)
         monkeypatch.setattr(auth_local, "is_in_access_group", lambda u, s: False)
         with pytest.raises(HTTPException) as exc_info:
-            auth_api.login(LoginRequest(username="alice", password="right"))
+            auth_api.login(LoginRequest(username="alice", password="right"), Response())
         assert exc_info.value.status_code == 403
 
     def test_login_succeeds_and_issues_token(self, local_settings, monkeypatch):
         monkeypatch.setattr(auth_api, "get_settings", lambda: local_settings)
         monkeypatch.setattr(auth_local, "pam_authenticate", lambda u, p, s: True)
         monkeypatch.setattr(auth_local, "is_in_access_group", lambda u, s: True)
-        result = auth_api.login(LoginRequest(username="alice", password="right"))
+        response = Response()
+        result = auth_api.login(LoginRequest(username="alice", password="right"), response)
         claims = auth_local.decode_token(result.access_token, local_settings)
         assert claims["sub"] == "alice"
         assert result.token_type == "bearer"
+        set_cookie_headers = response.headers.getlist("set-cookie")
+        assert any(h.startswith("bhyad_session=") and "HttpOnly" in h for h in set_cookie_headers)
+        assert any(h.startswith("bhyad_csrf=") and "HttpOnly" not in h for h in set_cookie_headers)
 
     def test_refresh_reissues_for_authenticated_subject(self, local_settings, monkeypatch):
         monkeypatch.setattr(auth_api, "get_settings", lambda: local_settings)
         fake_user = auth.User(subject="alice", username="alice", roles=frozenset({local_settings.role_operator}))
-        result = auth_api.refresh(user=fake_user)
+        result = auth_api.refresh(Response(), user=fake_user)
         claims = auth_local.decode_token(result.access_token, local_settings)
         assert claims["sub"] == "alice"

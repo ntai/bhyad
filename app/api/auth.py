@@ -1,13 +1,34 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import secrets
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from .. import auth_local
-from ..auth import User, get_current_user
-from ..config import get_settings
-from ..schemas import LoginRequest, LoginResponse
+from ..auth import SESSION_COOKIE, User, get_current_user
+from ..config import Settings, get_settings
+from ..schemas import LoginRequest, LoginResponse, UserMeOut
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+# Non-httpOnly on purpose — the double-submit CSRF pattern (see the CSRF
+# middleware in app/main.py) needs the frontend to be able to read this
+# one and echo it back as a header; bhyad_session itself stays httpOnly.
+CSRF_COOKIE = "bhyad_csrf"
+
+
+def _set_session_cookies(response: Response, token: str, settings: Settings) -> None:
+    response.set_cookie(
+        SESSION_COOKIE, token, httponly=True, secure=settings.cookie_secure, samesite="lax", path="/"
+    )
+    response.set_cookie(
+        CSRF_COOKIE,
+        secrets.token_urlsafe(32),
+        httponly=False,
+        secure=settings.cookie_secure,
+        samesite="lax",
+        path="/",
+    )
 
 
 def _require_local_backend() -> None:
@@ -16,7 +37,7 @@ def _require_local_backend() -> None:
 
 
 @router.post("/login", response_model=LoginResponse)
-def login(payload: LoginRequest) -> LoginResponse:
+def login(payload: LoginRequest, response: Response) -> LoginResponse:
     _require_local_backend()
     settings = get_settings()
     if not auth_local.pam_authenticate(payload.username, payload.password, settings):
@@ -26,10 +47,30 @@ def login(payload: LoginRequest) -> LoginResponse:
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"{payload.username!r} is not a member of the {settings.local_auth_group!r} group",
         )
-    return LoginResponse(access_token=auth_local.issue_token(payload.username, settings))
+    token = auth_local.issue_token(payload.username, settings)
+    # Set for browser clients (httpOnly cookie, read by get_current_user's
+    # Authorization-header-or-cookie fallback); still returned in the body
+    # too for scripting/curl use exactly as before — the two paths are
+    # independent, see app/auth.py's _extract_token.
+    _set_session_cookies(response, token, settings)
+    return LoginResponse(access_token=token)
 
 
 @router.post("/refresh", response_model=LoginResponse)
-def refresh(user: User = Depends(get_current_user)) -> LoginResponse:
+def refresh(response: Response, user: User = Depends(get_current_user)) -> LoginResponse:
     _require_local_backend()
-    return LoginResponse(access_token=auth_local.refresh_token(user.subject, get_settings()))
+    settings = get_settings()
+    token = auth_local.refresh_token(user.subject, settings)
+    _set_session_cookies(response, token, settings)
+    return LoginResponse(access_token=token)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+
+
+@router.get("/me", response_model=UserMeOut)
+def me(user: User = Depends(get_current_user)) -> UserMeOut:
+    return UserMeOut(subject=user.subject, username=user.username, roles=sorted(user.roles))

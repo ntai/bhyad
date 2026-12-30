@@ -102,6 +102,7 @@ keycloak:
 | `database.url` | yes | — | Postgres connection string |
 | `server.host` | no | `127.0.0.1` | What uvicorn binds — `0.0.0.0` to reach it without a reverse proxy in front (no TLS/auth at this layer either way) |
 | `server.port` | no | `8000` | — |
+| `server.cookie_secure` | no | `true` | `Secure` attribute on the session/CSRF cookies — **must** be `false` if this deployment has no TLS in front of it (browsers silently drop a `Secure` cookie over plain HTTP) |
 | `auth.backend` | no | `keycloak` | `keycloak` or `local` — see [Authentication](#authentication) |
 | `auth.group` | no | `bhyad` | (local backend only) Unix group that gates access |
 | `auth.pam_service` | no | `login` | (local backend only) PAM service name to authenticate against |
@@ -250,7 +251,8 @@ read-only role.
 | POST | `/api/vms/{name}/start` | yes | Build the `bhyve` command line and launch it |
 | POST | `/api/vms/{name}/stop` | yes | Send ACPI poweroff (`SIGTERM`) to the running guest |
 
-Getting a token to call the API with:
+Getting a token to call the API with (the browser frontend doesn't use this at all — it
+authenticates via an `httpOnly` session cookie instead, see below; this is for scripting):
 
 ```sh
 # local backend
@@ -272,6 +274,9 @@ Then:
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/vms
 ```
 
+A request carrying its own `Authorization` header like this always bypasses the session-cookie
+path (and the CSRF check that applies to it — see below) entirely, regardless of backend.
+
 ## Authentication
 
 bhyad supports two auth backends, chosen with `auth.backend` in
@@ -289,19 +294,38 @@ bhyad supports two auth backends, chosen with `auth.backend` in
   pw groupmod bhyad -m <your-username>
   ```
 
-  `POST /api/auth/login` (username + password) returns a self-issued,
-  HMAC-signed token (`auth.secret`) good for ~24h; `POST /api/auth/refresh`
-  renews a still-valid one without re-entering a password, which the
-  frontend calls automatically shortly before expiry. There's no
-  refresh-token rotation beyond that — once a token actually expires, log
-  in again. The in-app "Users" page is Keycloak-specific and hidden under
-  this backend; manage accounts/passwords and group membership with the
-  usual `pw`/`passwd` the normal FreeBSD way.
+  `POST /api/auth/login` (username + password) issues a self-issued,
+  HMAC-signed token (`auth.secret`) good for ~24h. `POST /api/auth/refresh`
+  renews a still-valid one without re-entering a password. There's no
+  refresh-token rotation beyond that — once a session actually expires,
+  the browser gets redirected back to `/login`. The in-app "Users" page
+  is Keycloak-specific and hidden under this backend; manage
+  accounts/passwords and group membership with the usual `pw`/`passwd`
+  the normal FreeBSD way.
 
 - **`keycloak`** (the default, for an existing Keycloak install, or
   multiple bhyad hosts sharing one identity provider): OAuth2 bearer
   tokens issued by a Keycloak realm — see [Keycloak setup](#keycloak-setup)
   below.
+
+### Browser sessions: httpOnly cookies, not bearer tokens in storage
+
+The frontend never sees the actual session token — on login, bhyad sets it as an `httpOnly`,
+`SameSite=Lax` cookie (`bhyad_session`), so it's invisible to JS (including any XSS on bhyad's
+own frontend), unlike a token kept in `localStorage`/`sessionStorage`. `server.cookie_secure`
+(default `true`) additionally marks it `Secure` — **this must be set to `false` for any
+deployment with no TLS in front of it**, since browsers silently refuse to send a `Secure` cookie
+back over plain HTTP (a deployment that forgets this will see every login appear to succeed but
+every subsequent request 401, since the cookie never actually reaches the server).
+
+Because the cookie is sent automatically by the browser on every request to bhyad's origin, a
+second cookie, `bhyad_csrf`, is set alongside it — deliberately **not** `httpOnly`, so the
+frontend's own JS can read it and echo it back as an `X-CSRF-Token` header on any mutating
+request (the same "double-submit cookie" pattern Proxmox VE's own `CSRFPreventionToken` uses). A
+request authenticated via `Authorization: Bearer` instead (the scripting path above) skips this
+check entirely — forging that header is exactly what a cross-site attacker page *can't* do,
+which is the whole reason cookie-authenticated requests need the check and bearer-authenticated
+ones don't.
 
 ## Keycloak setup
 

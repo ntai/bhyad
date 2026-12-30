@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from . import keycloak_admin
+from .api.auth import CSRF_COOKIE
 from .api.auth import router as auth_router
+from .auth import SESSION_COOKIE
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
@@ -31,7 +33,40 @@ app.add_middleware(
     allow_origins=get_settings().cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Needed for the session/CSRF cookies to actually be sent/accepted
+    # against the separate Vite dev server (cross-origin from the API) —
+    # browsers refuse a credentialed cross-origin request's response
+    # without this, and allow_origins is already a concrete list (never
+    # "*"), which is the other half of that requirement.
+    allow_credentials=True,
 )
+
+# Routes that authenticate via a cookie are the ones a cross-site page
+# could get the browser to auto-replay — a request already carrying its
+# own Authorization header isn't (that requires JS the attacker's page
+# doesn't have), and a request with no session cookie at all isn't going
+# to be cookie-authenticated regardless (either the route doesn't need
+# auth at all — e.g. vms.phone_home, deliberately unauthenticated — or
+# it'll 401 on its own), so only an actual incoming session cookie with
+# no Authorization header needs the double-submit check.
+_CSRF_PROTECTED_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@app.middleware("http")
+async def _csrf_protect(request: Request, call_next):
+    if (
+        request.method in _CSRF_PROTECTED_METHODS
+        and request.url.path.startswith("/api/")
+        and "authorization" not in request.headers
+        and SESSION_COOKIE in request.cookies
+    ):
+        cookie_token = request.cookies.get(CSRF_COOKIE)
+        header_token = request.headers.get("x-csrf-token")
+        if not cookie_token or not header_token or cookie_token != header_token:
+            return JSONResponse({"detail": "missing or invalid CSRF token"}, status_code=403)
+    return await call_next(request)
+
+
 app.include_router(auth_router)
 app.include_router(vms_router)
 app.include_router(isos_router)

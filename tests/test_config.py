@@ -103,6 +103,23 @@ def test_get_settings_reads_server_host_and_port(isolated_config):
     assert settings.port == 9000
 
 
+def test_get_settings_cookie_secure_defaults_true(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    assert config.get_settings().cookie_secure is True
+
+
+def test_get_settings_cookie_secure_can_be_disabled(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "server:\n"
+        "  cookie_secure: false\n"
+    )
+    assert config.get_settings().cookie_secure is False
+
+
 def test_get_settings_local_backend_requires_secret(isolated_config):
     isolated_config("auth:\n  backend: local\ndatabase:\n" + _SQLITE_URL_LINE)
     with pytest.raises(RuntimeError, match="auth.secret"):

@@ -2,32 +2,22 @@ import createClient, { type Middleware } from "openapi-fetch";
 import type { paths } from "../types/openapi";
 import { API_URL, AUTH_BACKEND } from "./constants";
 import { keycloak } from "./keycloak";
-import { getToken, getValidClaims, setToken } from "./auth-local";
+import { getCsrfToken } from "./csrf";
 
-async function _attachLocalToken(request: Request): Promise<void> {
-  // Mirrors keycloak.updateToken(30) below: proactively renew while the
-  // current token is still valid, rather than waiting for a 401 and
-  // forcing a full re-login mid-session.
-  const claims = getValidClaims();
-  if (!claims) return;
-  if (claims.exp * 1000 - Date.now() < 5 * 60 * 1000) {
-    const resp = await fetch(`${API_URL}/api/auth/refresh`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${getToken()}` },
-    }).catch(() => undefined);
-    if (resp?.ok) {
-      const { access_token } = await resp.json();
-      setToken(access_token);
-    }
-  }
-  const token = getToken();
-  if (token) request.headers.set("Authorization", `Bearer ${token}`);
-}
+const _MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 const authMiddleware: Middleware = {
   async onRequest({ request }) {
     if (AUTH_BACKEND === "local") {
-      await _attachLocalToken(request);
+      // The session itself is an httpOnly cookie the browser attaches
+      // automatically (credentials: "include" below) — nothing to do
+      // here except echo the one cookie that's deliberately readable,
+      // as the CSRF middleware in app/main.py requires for any mutating
+      // request authenticated this way (see app/api/auth.py, csrf.ts).
+      if (_MUTATING_METHODS.has(request.method)) {
+        const csrf = getCsrfToken();
+        if (csrf) request.headers.set("X-CSRF-Token", csrf);
+      }
       return request;
     }
     if (keycloak.authenticated) {
@@ -42,7 +32,7 @@ const authMiddleware: Middleware = {
   },
 };
 
-export const apiClient = createClient<paths>({ baseUrl: API_URL });
+export const apiClient = createClient<paths>({ baseUrl: API_URL, credentials: "include" });
 apiClient.use(authMiddleware);
 
 /**

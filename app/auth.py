@@ -3,8 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import jwt
-from fastapi import Depends, HTTPException, Security, status
-from fastapi.security import HTTPBearer, OAuth2AuthorizationCodeBearer
+from fastapi import Depends, HTTPException, Request, status
 from jwt import PyJWKClient
 
 from . import auth_local
@@ -12,18 +11,13 @@ from .config import get_settings
 
 _settings = get_settings()
 
-# Only one of these two schemes is actually used, chosen by auth_backend
-# below — each is constructed unconditionally because FastAPI's Security()
-# needs an instance at import time, and OAuth2AuthorizationCodeBearer
-# would fail eagerly against a possibly-unset keycloak_issuer under the
-# "local" backend if it depended on one.
-_oauth2_scheme = OAuth2AuthorizationCodeBearer(
-    authorizationUrl=f"{_settings.keycloak_issuer}/protocol/openid-connect/auth",
-    tokenUrl=f"{_settings.keycloak_issuer}/protocol/openid-connect/token",
-)
-_bearer_scheme = HTTPBearer()
-
 _jwks_client = PyJWKClient(_settings.keycloak_jwks_url) if _settings.auth_backend == "keycloak" else None
+
+# The one cookie get_current_user reads when there's no Authorization
+# header — see app/api/auth.py (sets it) and the CSRF middleware in
+# app/main.py (only applies to requests authenticated this way, not
+# ones carrying a manually-set bearer header).
+SESSION_COOKIE = "bhyad_session"
 
 
 @dataclass(frozen=True)
@@ -76,15 +70,31 @@ def _get_current_user_local(token: str) -> User:
     )
 
 
-if _settings.auth_backend == "local":
+def _extract_token(request: Request) -> str | None:
+    """Authorization header first (scripting/API-client use — see the
+    README's curl examples, and tests/conftest.py's make_token — this
+    path is completely unchanged by the cookie work below), falling back
+    to the session cookie for browser clients that can't read it (it's
+    httpOnly)."""
+    auth_header = request.headers.get("authorization")
+    if auth_header:
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() == "bearer" and token:
+            return token
+    return request.cookies.get(SESSION_COOKIE)
 
-    def get_current_user(creds=Security(_bearer_scheme)) -> User:
-        return _get_current_user_local(creds.credentials)
 
-else:
-
-    def get_current_user(token: str = Security(_oauth2_scheme)) -> User:
-        return _get_current_user_keycloak(token)
+def get_current_user(request: Request) -> User:
+    token = _extract_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if _settings.auth_backend == "local":
+        return _get_current_user_local(token)
+    return _get_current_user_keycloak(token)
 
 
 def require_operator(user: User = Depends(get_current_user)) -> User:

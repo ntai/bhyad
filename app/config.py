@@ -159,6 +159,13 @@ class Settings:
     # in front.
     host: str
     port: int
+    # Whether the session/CSRF cookies (app/auth.py, app/api/auth.py) get
+    # the Secure attribute — browsers refuse to send a Secure cookie back
+    # over plain HTTP, so this has to be false for any deployment with no
+    # TLS in front of it yet. True by default (the safe choice for the
+    # common case — a reverse proxy terminating TLS, or a https:// front
+    # door directly).
+    cookie_secure: bool
     # "keycloak" (default, backward-compatible with every existing
     # bhyad.yaml) or "local" — see auth.py/auth_local.py. The keycloak_*
     # fields below are only required/meaningful for the former; the
@@ -358,11 +365,13 @@ def get_settings() -> Settings:
     server = config.get("server") or {}
     host = server.get("host", "127.0.0.1")
     port = int(server.get("port", 8000))
+    cookie_secure = bool(server.get("cookie_secure", True))
 
     return Settings(
         datastore_paths=datastore_paths,
         host=host,
         port=port,
+        cookie_secure=cookie_secure,
         auth_backend=auth_backend,
         keycloak_issuer=issuer,
         keycloak_audience=audience,

@@ -1,46 +1,20 @@
 import type { AuthProvider } from "@refinedev/core";
 import { API_URL } from "./constants";
+import { getCsrfToken } from "./csrf";
 
-const _STORAGE_KEY = "bhyad_local_token";
+type Me = { subject: string; username: string | null; roles: string[] };
 
-type Claims = { sub: string; roles: string[]; exp: number };
-
-function _decode(token: string): Claims | null {
-  try {
-    const payload = token.split(".")[1];
-    // base64url -> base64, then atob -- no extra dependency needed for
-    // what's just reading our own self-issued token's claims client-side.
-    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(atob(base64));
-  } catch {
-    return null;
-  }
-}
-
-export function getToken(): string | null {
-  return localStorage.getItem(_STORAGE_KEY);
-}
-
-export function setToken(token: string): void {
-  localStorage.setItem(_STORAGE_KEY, token);
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(_STORAGE_KEY);
-}
-
-export function getValidClaims(): Claims | null {
-  const token = getToken();
-  if (!token) return null;
-  const claims = _decode(token);
-  if (!claims || claims.exp * 1000 <= Date.now()) return null;
-  return claims;
+async function _fetchMe(): Promise<Me | null> {
+  const resp = await fetch(`${API_URL}/api/auth/me`, { credentials: "include" }).catch(() => undefined);
+  if (!resp?.ok) return null;
+  return resp.json();
 }
 
 export const authProvider: AuthProvider = {
   login: async ({ username, password }: { username: string; password: string }) => {
     const resp = await fetch(`${API_URL}/api/auth/login`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
     });
@@ -48,31 +22,36 @@ export const authProvider: AuthProvider = {
       const detail = await resp.json().catch(() => ({}));
       return { success: false, error: { name: "LoginError", message: detail.detail ?? "Login failed" } };
     }
-    const { access_token } = await resp.json();
-    setToken(access_token);
     return { success: true, redirectTo: "/" };
   },
   logout: async () => {
-    clearToken();
+    await fetch(`${API_URL}/api/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": getCsrfToken() ?? "" },
+    }).catch(() => undefined);
     return { success: true, redirectTo: "/login" };
   },
   onError: async (error) => {
+    // 401 means the session cookie itself is gone/invalid/expired — there's
+    // no client-readable expiry to proactively refresh against any more
+    // (the cookie is httpOnly), so this is the one place that notices and
+    // sends the user back to log in again.
     const statusCode = (error as { statusCode?: number })?.statusCode;
     if (statusCode === 401) {
-      clearToken();
       window.location.assign("/login");
       return { logout: false, error };
     }
     return { error };
   },
   check: async () => {
-    if (getValidClaims()) return { authenticated: true };
+    if (await _fetchMe()) return { authenticated: true };
     return { authenticated: false, logout: false, redirectTo: "/login" };
   },
   getIdentity: async () => {
-    const claims = getValidClaims();
-    if (!claims) return null;
-    return { id: claims.sub, name: claims.sub, roles: claims.roles };
+    const me = await _fetchMe();
+    if (!me) return null;
+    return { id: me.subject, name: me.username ?? me.subject, roles: me.roles };
   },
-  getPermissions: async () => getValidClaims()?.roles ?? [],
+  getPermissions: async () => (await _fetchMe())?.roles ?? [],
 };
