@@ -87,6 +87,20 @@ def test_get_settings_defaults_roles_and_cors(isolated_config):
     assert settings.auth_backend == "keycloak"
     assert settings.role_operator == "vm-operator"
     assert settings.cors_origins == ["http://localhost:5173", "http://127.0.0.1:5173"]
+    assert settings.host == "127.0.0.1"
+    assert settings.port == 8000
+
+
+def test_get_settings_reads_server_host_and_port(isolated_config):
+    isolated_config(
+        "keycloak:\n  issuer: https://kc.test/realms/bhyad\n  audience: bhyad-api\n"
+        "database:\n" + _SQLITE_URL_LINE + "server:\n"
+        "  host: 0.0.0.0\n"
+        "  port: 9000\n"
+    )
+    settings = config.get_settings()
+    assert settings.host == "0.0.0.0"
+    assert settings.port == 9000
 
 
 def test_get_settings_local_backend_requires_secret(isolated_config):

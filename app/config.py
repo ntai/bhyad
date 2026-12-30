@@ -150,6 +150,15 @@ class CloudImagePreset:
 @dataclass(frozen=True)
 class Settings:
     datastore_paths: list[Path]
+    # Where app/main.py's own __main__ block (invoked as `python -m
+    # app.main` by the rc.d script) binds uvicorn — the single source of
+    # truth for this now, not a separate rc.d sysrc var, so it lives next
+    # to every other deployment-shape setting. Defaults to localhost-only
+    # (safe, matches every existing bhyad.yaml with no server: block);
+    # set host: 0.0.0.0 to make the API reachable without a reverse proxy
+    # in front.
+    host: str
+    port: int
     # "keycloak" (default, backward-compatible with every existing
     # bhyad.yaml) or "local" — see auth.py/auth_local.py. The keycloak_*
     # fields below are only required/meaningful for the former; the
@@ -221,12 +230,13 @@ class Settings:
     # unconfigured" pattern as keycloak_admin/smtp above.
     template_repo_url: str | None
     # bhyad's own externally-reachable base URL (e.g.
-    # "https://bhyad.home.cleanwinner.com") — uvicorn only binds
-    # 127.0.0.1, so a deployed guest can't reach it directly; this is
-    # what a preset-deployed guest's seed-ISO "call home" step (see
-    # app/vmbhyve/cloud_init.py) POSTs its MAC/IP back to, via whatever
-    # reverse proxy actually fronts this. None disables call-home
-    # entirely — same "feature hidden if unconfigured" pattern.
+    # "https://bhyad.home.cleanwinner.com") — uvicorn defaults to binding
+    # only 127.0.0.1 (see host above), so a deployed guest usually can't
+    # reach it directly; this is what a preset-deployed guest's seed-ISO
+    # "call home" step (see app/vmbhyve/cloud_init.py) POSTs its MAC/IP
+    # back to, via whatever actually fronts this (reverse proxy, or
+    # host: 0.0.0.0 directly). None disables call-home entirely — same
+    # "feature hidden if unconfigured" pattern.
     public_url: str | None
 
 
@@ -345,8 +355,14 @@ def get_settings() -> Settings:
     template_repo_url = config.get("template_repo_url")
     public_url = config.get("public_url")
 
+    server = config.get("server") or {}
+    host = server.get("host", "127.0.0.1")
+    port = int(server.get("port", 8000))
+
     return Settings(
         datastore_paths=datastore_paths,
+        host=host,
+        port=port,
         auth_backend=auth_backend,
         keycloak_issuer=issuer,
         keycloak_audience=audience,

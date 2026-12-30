@@ -5,6 +5,13 @@
 database:
   url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
 
+# server: optional — these are the defaults. host: 0.0.0.0 makes the API
+# reachable without a reverse proxy in front; only do that if nothing
+# else is meant to front it (no TLS/auth at this layer otherwise).
+# server:
+#   host: "127.0.0.1"
+#   port: 8000
+
 # auth.backend: optional, defaults to "keycloak" (the block below). The
 # other option is "local" — authenticates against this host's own
 # FreeBSD accounts (PAM) plus membership in the "bhyad" Unix group, no

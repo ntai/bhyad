@@ -59,6 +59,12 @@ you're not writing into that root-owned production path).
 database:
   url: "postgresql+psycopg://bhyad:<password>@localhost/bhyad"
 
+# server: optional — these are the defaults. host: 0.0.0.0 makes the API
+# reachable without a reverse proxy in front.
+# server:
+#   host: "127.0.0.1"
+#   port: 8000
+
 # auth.backend: optional, defaults to "keycloak" (the block below). The
 # other option is "local" — see Authentication below.
 # auth:
@@ -94,6 +100,8 @@ keycloak:
 | Key | Required | Default | Purpose |
 |---|---|---|---|
 | `database.url` | yes | — | Postgres connection string |
+| `server.host` | no | `127.0.0.1` | What uvicorn binds — `0.0.0.0` to reach it without a reverse proxy in front (no TLS/auth at this layer either way) |
+| `server.port` | no | `8000` | — |
 | `auth.backend` | no | `keycloak` | `keycloak` or `local` — see [Authentication](#authentication) |
 | `auth.group` | no | `bhyad` | (local backend only) Unix group that gates access |
 | `auth.pam_service` | no | `login` | (local backend only) PAM service name to authenticate against |

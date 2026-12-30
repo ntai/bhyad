@@ -140,3 +140,16 @@ if _STATIC_DIR.is_dir():
         if candidate.is_relative_to(_STATIC_DIR.resolve()) and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(_STATIC_DIR / "index.html")
+
+
+if __name__ == "__main__":
+    # Invoked as `python -m app.main` by the rc.d script — host/port are
+    # config-file settings (bhyad.yaml's server.host/server.port), not an
+    # rc.d sysrc var, so this is the one place that needs to read them
+    # and actually bind. `make run`'s own dev-mode invocation bypasses
+    # this entirely (plain `uvicorn app.main:app --reload`, always
+    # 127.0.0.1) since --reload needs an import-string target anyway.
+    import uvicorn
+
+    _settings = get_settings()
+    uvicorn.run(app, host=_settings.host, port=_settings.port)

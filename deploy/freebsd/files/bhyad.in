@@ -17,8 +17,6 @@ rcvar="bhyad_enable"
 load_rc_config "$name"
 
 : ${bhyad_enable:="NO"}
-: ${bhyad_host:="127.0.0.1"}
-: ${bhyad_port:="8000"}
 # rc.d daemons inherit a base-system-only PATH by default — bhyad shells
 # out to qemu-img/mkisofs/git (all in /usr/local/*, see RUN_DEPENDS),
 # which a plain PATH lookup can't find otherwise. Confirmed the hard
@@ -35,7 +33,11 @@ bhyad_python="%%PYTHON_CMD%%"
 command="/usr/sbin/daemon"
 start_precmd="bhyad_prestart"
 stop_postcmd="bhyad_poststop"
-command_args="-f -r -P ${pidfile} -o ${bhyad_log} -t ${name} ${bhyad_python} -m uvicorn app.main:app --host ${bhyad_host} --port ${bhyad_port}"
+# host/port are bhyad.yaml's own server.host/server.port now (see
+# app/config.py, app/main.py's __main__ block) — not an rc.d sysrc var —
+# so this just runs the app's own module directly rather than invoking
+# uvicorn's CLI with explicit --host/--port flags.
+command_args="-f -r -P ${pidfile} -o ${bhyad_log} -t ${name} ${bhyad_python} -m app.main"
 
 bhyad_prestart()
 {
