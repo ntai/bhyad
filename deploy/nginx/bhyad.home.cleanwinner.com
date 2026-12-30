@@ -46,5 +46,16 @@ server {
 		proxy_set_header X-Real-IP         $remote_addr;
 		proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
+		# The Keycloak OAuth2 callback (app/keycloak_oauth.py) sets four
+		# cookies at once (bhyad_session/_refresh/_id_token/_csrf), and
+		# Keycloak's real access/refresh/ID tokens are large JWTs (far
+		# bigger than the local auth backend's tiny ones) -- combined
+		# Set-Cookie headers routinely exceed nginx's default
+		# proxy_buffer_size (one memory page, 4k here), which fails as
+		# "upstream sent too big header" and 502s even though bhyad's own
+		# response succeeded. Confirmed the hard way against the real
+		# Keycloak login flow.
+		proxy_buffer_size 16k;
+		proxy_buffers 4 16k;
 	}
 }
