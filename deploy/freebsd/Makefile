@@ -64,14 +64,14 @@ USE_GITHUB=	yes
 USE_PYTHON=	pep517 autoplist
 USE_RC_SUBR=	bhyad
 
-# Not a service account (see the "Runs as root" note below) — this is
-# the login/access gate for the local PAM auth backend (app/auth_local.py):
-# membership in it is all bhyad.yaml's auth.backend: local checks before
-# issuing a session. bsd.port.mk creates/removes it automatically via
-# pkg's own group-provisioning metadata; a human still has to add their
-# own account to it by hand afterward (pw groupmod bhyad -m <user>) — the
-# port can't know who that should be.
-GROUPS=		bhyad
+# No GROUPS= here for the local PAM auth backend's "bhyad" access-control
+# group (app/auth_local.py) — confirmed the hard way: bsd.port.mk's
+# USERS=/GROUPS= framework only accepts names already registered with a
+# reserved GID in the shared /usr/ports/GIDs file (meant for well-known
+# system daemon groups), which doesn't fit an arbitrary, per-deployment
+# access group. `pw groupadd bhyad` (documented in the main README and
+# pkg-message) is the actual mechanism — no different from an admin
+# creating any other ordinary group by hand.
 
 GH_ACCOUNT=	ntai
 GH_PROJECT=	bhyad
@@ -81,8 +81,7 @@ NO_ARCH=	yes
 
 # Runs as root (same as the manual deploy/rc.d/bhyad install this port
 # replaces) — it shells out to bhyve/ifconfig/mdconfig directly, which
-# need root, so there's no dedicated *service* user/group to create
-# (GROUPS=bhyad above is for login access control, not execution).
+# need root, so there's no dedicated service user/group to create.
 
 # USE_RC_SUBR substitutes the standard tokens (%%PREFIX%% etc.) into
 # files/bhyad.in automatically, but %%PYTHON_CMD%% isn't one of those —
