@@ -129,9 +129,15 @@ def create_guest(
 
     if storage_guests.get_guest(session, name) is not None:
         raise VmActionError("create", name, "already exists")
+    # guest_dir deliberately isn't required to be absent — a disk import
+    # (or any other prep step) may have already created it to hold a
+    # file meant for this exact guest (see the "existing_path" disks
+    # case below, and the Storage page's own "import disk, then create a
+    # new VM here with it as an existing disk" guidance). The database
+    # row above is the actual source of truth for "does this guest
+    # exist"; a pre-existing directory just means its mkdir is a no-op.
     guest_dir = datastore_path / name
-    if guest_dir.exists():
-        raise VmActionError("create", name, "already exists")
+    guest_dir_preexisted = guest_dir.is_dir()
 
     if switch:
         try:
@@ -139,7 +145,7 @@ def create_guest(
         except netconf.NetworkError as exc:
             raise VmActionError("create", name, str(exc)) from exc
 
-    guest_dir.mkdir(parents=True)
+    guest_dir.mkdir(parents=True, exist_ok=True)
     try:
         disk_rows: list[GuestDisk] = []
         index = 0
@@ -190,7 +196,12 @@ def create_guest(
         )
         storage_guests.insert_guest(session, guest, disk_rows, network_rows)
     except Exception:
-        shutil.rmtree(guest_dir, ignore_errors=True)
+        # Only remove the directory if this call created it fresh —
+        # never blow away a pre-existing one, since that's exactly the
+        # case where it's holding a file the user deliberately put there
+        # before creating this guest.
+        if not guest_dir_preexisted:
+            shutil.rmtree(guest_dir, ignore_errors=True)
         raise
 
 

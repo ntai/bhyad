@@ -1039,8 +1039,8 @@ def test_create_guest_rejects_bad_disk_directory(tmp_path, db_session):
     assert not (tmp_path / "newvm").exists()
 
 
-def test_create_guest_rejects_existing_name(tmp_path, db_session):
-    (tmp_path / "newvm").mkdir()
+def test_create_guest_rejects_existing_db_row(tmp_path, db_session):
+    insert_guest(db_session, "newvm", datastore_path=tmp_path)
 
     with pytest.raises(actions.VmActionError, match="already exists"):
         actions.create_guest(
@@ -1053,6 +1053,62 @@ def test_create_guest_rejects_existing_name(tmp_path, db_session):
             switch=None,
             graphics=False,
         )
+
+
+def test_create_guest_allows_preexisting_directory(tmp_path, db_session):
+    # A pre-existing guest_dir isn't itself "already exists" — e.g. a
+    # disk import that landed a file at datastore_path/name before the
+    # guest was created around it (the Storage page's own documented
+    # "import disk, then create a new VM here with it as an existing
+    # disk" workflow). Confirmed the hard way: this used to 409 even
+    # though no guest actually existed yet.
+    guest_dir = tmp_path / "newvm"
+    guest_dir.mkdir()
+    imported = guest_dir / "newvm_disk1.img"
+    imported.write_bytes(b"x" * 10)
+
+    actions.create_guest(
+        db_session,
+        tmp_path,
+        "newvm",
+        cpu="2",
+        memory="1G",
+        disks=[{"existing_path": str(imported)}],
+        switch=None,
+        graphics=False,
+    )
+
+    disks = storage_guests.list_disks(db_session, "newvm")
+    assert disks[0].name == str(imported)
+    assert imported.exists()
+
+
+def test_create_guest_failure_never_deletes_a_preexisting_directory(tmp_path, db_session):
+    # Same pre-existing directory as above, but this time disk
+    # allocation itself fails partway through (after guest_dir.mkdir()
+    # already ran) -- the pre-existing file the user put there must
+    # survive the rollback regardless, unlike the fresh-directory case
+    # (test_create_guest_rejects_disk_filename_collision), where the
+    # whole directory is expected to be cleaned up.
+    guest_dir = tmp_path / "newvm"
+    guest_dir.mkdir()
+    imported = guest_dir / "newvm_disk1.img"
+    imported.write_bytes(b"x" * 10)
+
+    with pytest.raises(actions.VmActionError, match="not a directory"):
+        actions.create_guest(
+            db_session,
+            tmp_path,
+            "newvm",
+            cpu="2",
+            memory="1G",
+            disks=[{"existing_path": str(imported)}, {"size": "10G", "directory": "/no/such/dir"}],
+            switch=None,
+            graphics=False,
+        )
+
+    assert imported.exists()
+    assert db_session.get(GuestRecord, "newvm") is None
 
 
 def test_create_guest_rejects_unknown_switch(tmp_path, db_session, monkeypatch):
