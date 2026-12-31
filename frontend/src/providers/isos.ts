@@ -2,9 +2,58 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App as AntdApp } from "antd";
 import { apiClient, unwrap } from "./client";
+import { API_URL } from "./constants";
+import { getCsrfToken } from "./csrf";
 
 function errorDetail(err: unknown): string {
   return (err as { detail?: string })?.detail ?? "Request failed";
+}
+
+type IsoFileOut = { name: string; directory: string; path: string; size: number };
+
+// openapi-fetch wraps the Fetch API, which has no usable upload-progress
+// signal — XMLHttpRequest's upload.onprogress is the one thing that
+// actually fires as the bytes go out, so this one call is raw XHR
+// instead of going through apiClient, replicating just the two things
+// client.ts's authMiddleware would otherwise do: send the session
+// cookie, and echo the CSRF cookie back as a header for this mutating
+// request.
+function uploadIsoWithProgress(
+  directory: string,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<IsoFileOut> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}/api/isos/upload?directory=${encodeURIComponent(directory)}`);
+    xhr.withCredentials = true;
+    const csrf = getCsrfToken();
+    if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    xhr.onload = () => {
+      let body: unknown;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body as IsoFileOut);
+      } else {
+        reject({ ...(body as object), statusCode: xhr.status });
+      }
+    };
+    xhr.onerror = () => reject({ detail: "Upload failed", statusCode: xhr.status || 0 });
+    xhr.send(form);
+  });
 }
 
 export function useIsoDirectories() {
@@ -87,18 +136,15 @@ export function useIsoMutations() {
   });
 
   const upload = useMutation({
-    mutationFn: async ({ directory, file }: { directory: string; file: File }) =>
-      unwrap(
-        await apiClient.POST("/api/isos/upload", {
-          params: { query: { directory } },
-          body: { file: file as unknown as string },
-          bodySerializer: () => {
-            const form = new FormData();
-            form.append("file", file);
-            return form;
-          },
-        }),
-      ),
+    mutationFn: async ({
+      directory,
+      file,
+      onProgress,
+    }: {
+      directory: string;
+      file: File;
+      onProgress?: (percent: number) => void;
+    }) => uploadIsoWithProgress(directory, file, onProgress),
     onSuccess: invalidateIsos,
     onError,
   });

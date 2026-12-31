@@ -86,6 +86,7 @@ export function IsoLibrary() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [directories, suggestedIsoDir]);
   const [uploadDirectory, setUploadDirectory] = useState<string>();
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [downloadForm] = Form.useForm<{ url: string; directory: string; filename: string }>();
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -267,18 +268,27 @@ export function IsoLibrary() {
                     style={{ display: "none" }}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
-                      if (file && uploadDirectory) upload.mutate({ directory: uploadDirectory, file });
+                      if (file && uploadDirectory) {
+                        setUploadProgress(0);
+                        upload.mutate(
+                          { directory: uploadDirectory, file, onProgress: setUploadProgress },
+                          { onSettled: () => setUploadProgress(undefined) },
+                        );
+                      }
                       e.target.value = "";
                     }}
                   />
                   <Button
                     icon={<UploadOutlined />}
                     disabled={!uploadDirectory}
-                    loading={upload.isPending}
+                    loading={upload.isPending && uploadProgress === undefined}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     Upload ISO
                   </Button>
+                  {upload.isPending && uploadProgress !== undefined && (
+                    <Progress percent={uploadProgress} style={{ width: 160 }} size="small" />
+                  )}
                   <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
                     Download from URL
                   </Button>
