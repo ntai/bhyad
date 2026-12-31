@@ -45,6 +45,7 @@ def test_frontend_config_derives_from_keycloak_issuer():
         "keycloak_url": "https://kc.test",
         "keycloak_realm": "bhyad",
         "keycloak_client_id": "bhyad-frontend",
+        "vm_poll_interval_ms": 5000,
     }
 
 

@@ -7,6 +7,7 @@ import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 import { useVmAction } from "../../providers/actions";
 import { LocateIpButton } from "../../components/locate-ip-button";
+import { VM_POLL_INTERVAL_MS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
 
@@ -15,7 +16,7 @@ const { Title } = Typography;
 export function VmShow() {
   const { query } = useShow<VmDetail>({
     resource: "vms",
-    queryOptions: { refetchInterval: 5000 },
+    queryOptions: { refetchInterval: VM_POLL_INTERVAL_MS },
   });
   const vm = query.data?.data;
   const { start, stop, poweroff, restart } = useVmAction();
@@ -83,6 +84,11 @@ export function VmShow() {
         </Descriptions.Item>
         <Descriptions.Item label="CPU">
           <TextField value={vm?.cpu ?? "-"} />
+        </Descriptions.Item>
+        <Descriptions.Item label="Load">
+          <TextField
+            value={vm?.cpu_percent === null || vm?.cpu_percent === undefined ? "-" : `${Math.round(vm.cpu_percent)}%`}
+          />
         </Descriptions.Item>
         <Descriptions.Item label="Memory">
           <TextField value={vm?.memory ?? "-"} />

@@ -103,6 +103,7 @@ keycloak:
 | `server.host` | no | `127.0.0.1` | What uvicorn binds — `0.0.0.0` to reach it without a reverse proxy in front (no TLS/auth at this layer either way) |
 | `server.port` | no | `8000` | — |
 | `server.cookie_secure` | no | `true` | `Secure` attribute on the session/CSRF cookies — **must** be `false` if this deployment has no TLS in front of it (browsers silently drop a `Secure` cookie over plain HTTP) |
+| `server.vm_poll_interval_seconds` | no | `5` | How often the VM list/detail pages re-fetch (status, live `%cpu`, ...) |
 | `auth.backend` | no | `keycloak` | `keycloak` or `local` — see [Authentication](#authentication) |
 | `auth.group` | no | `bhyad` | (local backend only) Unix group that gates access |
 | `auth.pam_service` | no | `login` | (local backend only) PAM service name to authenticate against |

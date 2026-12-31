@@ -11,11 +11,13 @@ database:
 # cookie_secure MUST be false if this deployment has no TLS in front of
 # it (a reverse proxy, or public_url itself being https://) — browsers
 # silently drop a Secure cookie over plain HTTP, so logins would appear
-# to succeed but every subsequent request would 401.
+# to succeed but every subsequent request would 401. vm_poll_interval_seconds
+# is how often the VM list/detail pages re-fetch (status, live %cpu, ...).
 # server:
 #   host: "127.0.0.1"
 #   port: 8000
 #   cookie_secure: true
+#   vm_poll_interval_seconds: 5
 
 # auth.backend: optional, defaults to "keycloak" (the block below). The
 # other option is "local" — authenticates against this host's own

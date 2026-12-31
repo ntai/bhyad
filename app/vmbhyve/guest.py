@@ -63,6 +63,13 @@ class Guest:
     # it like disk{N}_*/network{N}_* are, since it isn't a vm-bhyve .conf
     # concept at all (to_config_dict/export_guest_conf never see it).
     reported_ips: dict[int, str]
+    # Live %CPU of this guest's bhyve process (FreeBSD's ps -o %cpu sums
+    # across all of its vCPU threads, confirmed against a real running
+    # guest — one bhyve process has one thread per vCPU), or None while
+    # stopped. A smoothed, kernel-computed decaying average, not an
+    # instantaneous sample — fine for a dashboard column, laggy for
+    # catching a sudden short spike.
+    cpu_percent: float | None
 
     @property
     def cpu(self) -> str | None:
@@ -220,7 +227,7 @@ def _reap_if_zombie(pid: int) -> bool:
     return True
 
 
-def _is_running(name: str) -> bool:
+def _find_pid(name: str) -> int | None:
     # bhyve creates this device node when it starts, but it can outlive
     # the actual process — e.g. a crash, or a force-poweroff racing a
     # process that already exited — so its mere existence isn't enough on
@@ -232,15 +239,40 @@ def _is_running(name: str) -> bool:
     # form and the post-rename "bhyve: <name>" one as pgrep candidates;
     # guest_process_state narrows to this specific guest.
     if not Path(f"/dev/vmm/{name}").exists():
-        return False
+        return None
     result = subprocess.run(["pgrep", "-f", "^bhyve"], capture_output=True, text=True, timeout=5)
     if result.returncode != 0:
-        return False
-    candidates = [int(pid) for pid in result.stdout.split()]
-    return any(
-        guest_process_state(pid, name) != "gone" and not _reap_if_zombie(pid)
-        for pid in candidates
+        return None
+    for pid in (int(p) for p in result.stdout.split()):
+        if guest_process_state(pid, name) == "gone":
+            continue
+        if _reap_if_zombie(pid):
+            continue
+        return pid
+    return None
+
+
+def _is_running(name: str) -> bool:
+    return _find_pid(name) is not None
+
+
+def _cpu_percent(pid: int) -> float | None:
+    """Whole-process %CPU for an already-confirmed-live pid (see
+    _find_pid) — FreeBSD's ps -o %cpu sums across every thread of a
+    multithreaded process, so this already reflects all of bhyve's vCPU
+    threads combined, not just one. None on any ps hiccup (e.g. the
+    process exited between _find_pid and here) rather than raising —
+    this is a best-effort display value, not something callers should
+    have to guard with a try/except of their own."""
+    result = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "%cpu="], capture_output=True, text=True, timeout=5
     )
+    if result.returncode != 0:
+        return None
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return None
 
 
 def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:
@@ -319,8 +351,21 @@ def load_guest(session: Session, name: str) -> Guest | None:
     status = GuestStatus.RUNNING if running else GuestStatus.STOPPED
     vnc = _read_vnc_info(guest_dir, config) if running else None
     reported_ips = {n.network_index: n.reported_ip for n in networks if n.reported_ip}
+    # A second pid lookup rather than reusing _is_running's own internal
+    # one — slightly redundant (an extra pgrep for a running guest) but
+    # keeps _is_running itself the one seam callers/tests outside this
+    # module already patch as "is this guest running", independent of
+    # whatever load_guest additionally needs the pid for.
+    pid = _find_pid(name) if running else None
+    cpu_percent = _cpu_percent(pid) if pid is not None else None
     return Guest(
-        name=name, path=guest_dir, config=config, status=status, vnc=vnc, reported_ips=reported_ips
+        name=name,
+        path=guest_dir,
+        config=config,
+        status=status,
+        vnc=vnc,
+        reported_ips=reported_ips,
+        cpu_percent=cpu_percent,
     )
 
 

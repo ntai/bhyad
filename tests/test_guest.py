@@ -65,6 +65,69 @@ def test_is_running_true_when_process_stuck_mid_device_init(monkeypatch):
     assert guest_module._is_running("web1") is True
 
 
+def test_find_pid_returns_the_matching_pid(monkeypatch):
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: True)
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "pgrep":
+            return type("R", (), {"returncode": 0, "stdout": "1234\n"})()
+        if argv[1] == "-p":
+            return type("R", (), {"returncode": 0, "stdout": "bhyve: web1 (bhyve)\n"})()
+        return type("R", (), {"returncode": 0, "stdout": "S\n"})()
+
+    monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
+
+    assert guest_module._find_pid("web1") == 1234
+
+
+def test_find_pid_none_when_not_running(monkeypatch):
+    monkeypatch.setattr(guest_module.Path, "exists", lambda self: False)
+    assert guest_module._find_pid("ghost") is None
+
+
+def test_cpu_percent_parses_ps_output(monkeypatch):
+    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(0, "12.3\n"))
+    assert guest_module._cpu_percent(1234) == 12.3
+
+
+def test_cpu_percent_none_when_ps_fails(monkeypatch):
+    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(1, ""))
+    assert guest_module._cpu_percent(1234) is None
+
+
+def test_cpu_percent_none_on_unparseable_output(monkeypatch):
+    # e.g. the pid already exited between _find_pid and this call, and
+    # ps printed nothing or a header instead of a number.
+    monkeypatch.setattr(guest_module.subprocess, "run", _fake_run(0, ""))
+    assert guest_module._cpu_percent(1234) is None
+
+
+def test_load_guest_reports_cpu_percent_while_running(tmp_path, db_session, monkeypatch):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    insert_guest(db_session, "web1", datastore_path=tmp_path)
+
+    monkeypatch.setattr(guest_module, "_is_running", lambda name: True)
+    monkeypatch.setattr(guest_module, "_find_pid", lambda name: 4242)
+    monkeypatch.setattr(guest_module, "_cpu_percent", lambda pid: 57.1)
+    g = guest_module.load_guest(db_session, "web1")
+
+    assert g is not None
+    assert g.status == guest_module.GuestStatus.RUNNING
+    assert g.cpu_percent == 57.1
+
+
+def test_load_guest_cpu_percent_none_while_stopped(tmp_path, db_session):
+    guest_dir = tmp_path / "web1"
+    guest_dir.mkdir()
+    insert_guest(db_session, "web1", datastore_path=tmp_path)
+
+    g = guest_module.load_guest(db_session, "web1")
+    assert g is not None
+    assert g.status == guest_module.GuestStatus.STOPPED
+    assert g.cpu_percent is None
+
+
 def test_guest_process_state_running_when_renamed(monkeypatch):
     # The plain renamed form with no "ps" cosmetic suffix — not what this
     # host's FreeBSD ps actually produces (see the suffixed variant

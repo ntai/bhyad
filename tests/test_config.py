@@ -122,6 +122,23 @@ def test_get_settings_cookie_secure_can_be_disabled(isolated_config):
     assert config.get_settings().cookie_secure is False
 
 
+def test_get_settings_vm_poll_interval_defaults_to_5_seconds(isolated_config):
+    isolated_config(
+        _KEYCLOAK_BLOCK +
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    assert config.get_settings().vm_poll_interval_seconds == 5
+
+
+def test_get_settings_vm_poll_interval_can_be_configured(isolated_config):
+    isolated_config(
+        _KEYCLOAK_BLOCK +
+        "database:\n" + _SQLITE_URL_LINE + "server:\n"
+        "  vm_poll_interval_seconds: 10\n"
+    )
+    assert config.get_settings().vm_poll_interval_seconds == 10
+
+
 def test_get_settings_local_backend_requires_secret(isolated_config):
     isolated_config("auth:\n  backend: local\ndatabase:\n" + _SQLITE_URL_LINE)
     with pytest.raises(RuntimeError, match="auth.secret"):

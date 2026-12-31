@@ -26,6 +26,7 @@ class VmSummary(BaseModel):
     name: str
     status: GuestStatus
     cpu: str | None
+    cpu_percent: float | None
     memory: str | None
     loader: str | None
     vnc: VncOut | None
@@ -40,6 +41,7 @@ class VmSummary(BaseModel):
             name=guest.name,
             status=guest.status,
             cpu=guest.cpu,
+            cpu_percent=guest.cpu_percent,
             memory=guest.memory,
             loader=guest.loader,
             vnc=VncOut(**guest.vnc.__dict__) if guest.vnc else None,
@@ -75,6 +77,7 @@ class VmDetail(VmSummary):
             name=guest.name,
             status=guest.status,
             cpu=guest.cpu,
+            cpu_percent=guest.cpu_percent,
             memory=guest.memory,
             loader=guest.loader,
             uuid=guest.uuid,
@@ -518,6 +521,7 @@ class FrontendConfigOut(BaseModel):
     keycloak_url: str | None
     keycloak_realm: str | None
     keycloak_client_id: str | None
+    vm_poll_interval_ms: int
 
 
 class LoginRequest(BaseModel):

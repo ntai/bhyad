@@ -166,6 +166,14 @@ class Settings:
     # common case — a reverse proxy terminating TLS, or a https:// front
     # door directly).
     cookie_secure: bool
+    # How often the VM list/detail pages re-poll (surfaced via
+    # app/main.py's /api/frontend-config, read once at frontend
+    # module-load — see providers/constants.ts) — the live %cpu column
+    # (Guest.cpu_percent)
+    # is the main reason this needs to be more than a one-time fetch.
+    # Seconds, not ms, to match every other bhyad.yaml duration-ish value
+    # being a plain human number; the frontend converts to ms itself.
+    vm_poll_interval_seconds: int
     # "keycloak" (default, backward-compatible with every existing
     # bhyad.yaml) or "local" — see auth.py/auth_local.py. The keycloak_*
     # fields below are only required/meaningful for the former; the
@@ -374,12 +382,14 @@ def get_settings() -> Settings:
     host = server.get("host", "127.0.0.1")
     port = int(server.get("port", 8000))
     cookie_secure = bool(server.get("cookie_secure", True))
+    vm_poll_interval_seconds = int(server.get("vm_poll_interval_seconds", 5))
 
     return Settings(
         datastore_paths=datastore_paths,
         host=host,
         port=port,
         cookie_secure=cookie_secure,
+        vm_poll_interval_seconds=vm_poll_interval_seconds,
         auth_backend=auth_backend,
         keycloak_issuer=issuer,
         keycloak_audience=audience,

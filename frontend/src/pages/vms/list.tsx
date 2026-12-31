@@ -11,6 +11,7 @@ import {
 import type { components } from "../../types/openapi";
 import { useVmAction } from "../../providers/actions";
 import { useSettings } from "../../providers/settings";
+import { VM_POLL_INTERVAL_MS } from "../../providers/constants";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 
@@ -19,7 +20,7 @@ type VmSummary = components["schemas"]["VmSummary"];
 export function VmList() {
   const { tableProps } = useTable<VmSummary>({
     resource: "vms",
-    queryOptions: { refetchInterval: 5000 },
+    queryOptions: { refetchInterval: VM_POLL_INTERVAL_MS },
   });
   const { start, stop, poweroff, restart } = useVmAction();
   const { mutate: updateVm, mutation: updateVmMutation } = useUpdate();
@@ -61,6 +62,19 @@ export function VmList() {
           )}
         />
         <Table.Column dataIndex="cpu" title="CPU" />
+        <Table.Column
+          dataIndex="cpu_percent"
+          title="Load"
+          render={(cpuPercent: VmSummary["cpu_percent"]) =>
+            cpuPercent === null ? (
+              "-"
+            ) : (
+              <Tag color={cpuPercent >= 80 ? "red" : cpuPercent >= 40 ? "orange" : "default"}>
+                {Math.round(cpuPercent)}%
+              </Tag>
+            )
+          }
+        />
         <Table.Column dataIndex="memory" title="Memory" />
         <Table.Column dataIndex="loader" title="Loader" />
         {multipleDatastores && (

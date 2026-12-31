@@ -4,6 +4,7 @@ type FrontendConfig = {
   auth_backend: "keycloak" | "local";
   keycloak_url: string | null;
   keycloak_realm: string | null;
+  vm_poll_interval_ms: number;
 };
 
 // Fetched once at module-load (top-level await — every module that
@@ -29,6 +30,10 @@ export const KEYCLOAK_REALM =
 // auth.backend) — selects between providers/auth-keycloak.ts and
 // providers/auth-local.ts in providers/auth.ts.
 export const AUTH_BACKEND = frontendConfig.auth_backend ?? "keycloak";
+
+// How often the VM list/detail pages re-fetch (status, live %cpu, ...) —
+// mirrors app/config.py's server.vm_poll_interval_seconds (default 5s).
+export const VM_POLL_INTERVAL_MS = frontendConfig.vm_poll_interval_ms ?? 5000;
 
 // Mirrors app.vmbhyve.actions.GRAPHICS_RESOLUTIONS — bhyve's fbuf VNC
 // device accepts other sizes too, but this is the set vm-bhyve itself

@@ -150,13 +150,22 @@ _FRONTEND_CLIENT_ID = "bhyad-frontend"
 @app.get("/api/frontend-config", response_model=FrontendConfigOut)
 def frontend_config() -> FrontendConfigOut:
     settings = get_settings()
+    vm_poll_interval_ms = settings.vm_poll_interval_seconds * 1000
     if settings.auth_backend != "keycloak":
         return FrontendConfigOut(
-            auth_backend=settings.auth_backend, keycloak_url=None, keycloak_realm=None, keycloak_client_id=None
+            auth_backend=settings.auth_backend,
+            keycloak_url=None,
+            keycloak_realm=None,
+            keycloak_client_id=None,
+            vm_poll_interval_ms=vm_poll_interval_ms,
         )
     url, _, realm = settings.keycloak_issuer.rpartition("/realms/")
     return FrontendConfigOut(
-        auth_backend=settings.auth_backend, keycloak_url=url, keycloak_realm=realm, keycloak_client_id=_FRONTEND_CLIENT_ID
+        auth_backend=settings.auth_backend,
+        keycloak_url=url,
+        keycloak_realm=realm,
+        keycloak_client_id=_FRONTEND_CLIENT_ID,
+        vm_poll_interval_ms=vm_poll_interval_ms,
     )
 
 

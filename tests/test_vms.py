@@ -37,6 +37,7 @@ def test_list_vms(datastore):
             "name": "web1",
             "status": "stopped",
             "cpu": "2",
+            "cpu_percent": None,
             "memory": "1G",
             "loader": "uefi",
             "vnc": None,
