@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { List } from "@refinedev/antd";
 import {
   AutoComplete,
@@ -53,15 +53,20 @@ export function IsoLibrary() {
     value: `zfs:${d.name}`,
     label: `zfs:${d.name} (${d.mountpoint})`,
   }));
-  const directoryOptions = (zfsDatasets ?? []).map((d) => ({
-    value: d.mountpoint,
-    label: `${d.mountpoint} (zfs:${d.name})`,
-  }));
   const busCounts = disks.reduce<Record<string, number>>((acc, d) => {
     acc[d.bus] = (acc[d.bus] ?? 0) + 1;
     return acc;
   }, {});
   const { data: directories } = useIsoDirectories();
+  // Suggest a default location the first time there's nothing configured
+  // yet, rather than leaving a brand-new deployment's picker blank with
+  // no hint of what to type — mirrors the convention bhyad's own
+  // .config/.cloud-images directories already use inside a datastore.
+  // Skipped for a zfs: datastore spec, which isn't a literal filesystem
+  // path this can just append ".iso" to.
+  const firstVmDir = settings?.vm_dirs?.[0];
+  const suggestedIsoDir =
+    firstVmDir && !firstVmDir.startsWith("zfs:") ? `${firstVmDir}/.iso` : undefined;
   const { data: isoFiles } = useIsoFiles();
   const hasActiveJob = (jobs?: { status: string }[]) =>
     jobs?.some((j) => j.status === "pending" || j.status === "downloading") ?? false;
@@ -72,6 +77,14 @@ export function IsoLibrary() {
   const importDisk = useDiskImportMutation();
 
   const [newDirectory, setNewDirectory] = useState("");
+  useEffect(() => {
+    if (!newDirectory && directories?.length === 0 && suggestedIsoDir) {
+      setNewDirectory(suggestedIsoDir);
+    }
+    // Only ever auto-fills an empty field — never overwrites something
+    // the user already typed or picked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [directories, suggestedIsoDir]);
   const [uploadDirectory, setUploadDirectory] = useState<string>();
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [downloadForm] = Form.useForm<{ url: string; directory: string; filename: string }>();
@@ -212,14 +225,11 @@ export function IsoLibrary() {
                   />
                 </Table>
                 <Space style={{ marginTop: 8 }}>
-                  <AutoComplete
+                  <DirectoryPicker
                     placeholder="/path/to/isos"
                     value={newDirectory}
-                    onChange={setNewDirectory}
-                    options={directoryOptions}
-                    filterOption={(input, option) =>
-                      (option?.value ?? "").toLowerCase().includes(input.toLowerCase())
-                    }
+                    onChange={(value) => setNewDirectory(value ?? "")}
+                    defaultPath={suggestedIsoDir}
                     style={{ width: 320 }}
                   />
                   <Button
