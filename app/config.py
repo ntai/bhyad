@@ -99,6 +99,21 @@ class PxeIsoConfig:
     filename: str
 
 
+# Shipped as part of the standard deployment (see get_settings below) so
+# every install offers these two PXE-via-CD-ROM options out of the box,
+# the same "always available, no config needed" treatment template_dirs
+# already gives _BUILTIN_TEMPLATES_DIR — a bhyad.yaml pxe_isos: entry
+# with the same filename as one of these overrides it (different url for
+# the same target, e.g. an internal mirror); anything else just adds to
+# this list rather than replacing it.
+_BUILTIN_PXE_ISOS: list[PxeIsoConfig] = [
+    PxeIsoConfig(
+        label="netboot.xyz (menu)", url="https://boot.netboot.xyz/ipxe/netboot.xyz.iso", filename="netboot.xyz.iso"
+    ),
+    PxeIsoConfig(label="iPXE (plain PXE)", url="https://boot.ipxe.org/ipxe.iso", filename="ipxe.iso"),
+]
+
+
 @dataclass(frozen=True)
 class CloudImagePreset:
     """A cloud-init-enabled distro image bhyad can download, cache, and
@@ -214,8 +229,10 @@ class Settings:
     smtp: SmtpSettings | None
     # Known-working netboot ISOs (e.g. netboot.xyz, plain iPXE) that the
     # Storage page offers to download on demand for PXE-via-CD-ROM
-    # boot-priority (see actions.attach_iso's boot_first). Optional like
-    # smtp/keycloak_admin above — the feature is just hidden if empty.
+    # boot-priority (see actions.attach_iso's boot_first). Always starts
+    # with _BUILTIN_PXE_ISOS (see there) so a fresh install isn't
+    # empty-handed; any bhyad.yaml-configured pxe_isos: entries are
+    # appended, overriding a builtin of the same filename.
     pxe_isos: list[PxeIsoConfig]
     # The bhyad.yaml cloud_image_presets: entries only — NOT merged with
     # template_dirs/template_repo_url's templates here;
@@ -361,11 +378,13 @@ def get_settings() -> Settings:
         else None
     )
 
-    pxe_isos = [
+    configured_pxe_isos = [
         PxeIsoConfig(label=item.get("label", item.get("filename", "")), url=item["url"], filename=item["filename"])
         for item in (config.get("pxe_isos") or [])
         if isinstance(item, dict) and item.get("url") and item.get("filename")
     ]
+    configured_pxe_iso_filenames = {p.filename for p in configured_pxe_isos}
+    pxe_isos = [p for p in _BUILTIN_PXE_ISOS if p.filename not in configured_pxe_iso_filenames] + configured_pxe_isos
 
     cloud_image_presets = [
         CloudImagePreset.from_mapping(item["id"], item)

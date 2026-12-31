@@ -188,7 +188,15 @@ def test_get_settings_users_portal_defaults_to_unconfigured(isolated_config):
     assert settings.keycloak_admin_username is None
     assert settings.keycloak_admin_password is None
     assert settings.smtp is None
-    assert settings.pxe_isos == []
+
+
+def test_get_settings_pxe_isos_default_to_the_builtins(isolated_config):
+    isolated_config(
+        _KEYCLOAK_BLOCK +
+        "database:\n" + _SQLITE_URL_LINE
+    )
+    settings = config.get_settings()
+    assert settings.pxe_isos == config._BUILTIN_PXE_ISOS
 
 
 def test_get_settings_reads_keycloak_admin_and_smtp(isolated_config):
@@ -274,6 +282,18 @@ def test_get_settings_reads_pxe_isos(isolated_config):
     assert settings.pxe_isos[1].filename == "ipxe.iso"
 
 
+def test_get_settings_appends_a_distinct_configured_pxe_iso_to_the_builtins(isolated_config):
+    isolated_config(
+        _KEYCLOAK_BLOCK +
+        "database:\n" + _SQLITE_URL_LINE + "pxe_isos:\n"
+        "  - label: custom\n"
+        "    url: https://example.com/custom.iso\n"
+        "    filename: custom.iso\n"
+    )
+    settings = config.get_settings()
+    assert [p.label for p in settings.pxe_isos] == ["netboot.xyz (menu)", "iPXE (plain PXE)", "custom"]
+
+
 def test_get_settings_skips_malformed_pxe_iso_entries(isolated_config):
     isolated_config(
         _KEYCLOAK_BLOCK +
@@ -285,4 +305,6 @@ def test_get_settings_skips_malformed_pxe_iso_entries(isolated_config):
         "    filename: ipxe.iso\n"
     )
     settings = config.get_settings()
-    assert [p.label for p in settings.pxe_isos] == ["good"]
+    # The malformed entry is dropped; "good" overrides the ipxe.iso builtin
+    # (same filename) but the netboot.xyz.iso builtin is untouched.
+    assert [p.label for p in settings.pxe_isos] == ["netboot.xyz (menu)", "good"]

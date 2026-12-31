@@ -43,11 +43,11 @@ def test_add_iso_directory_is_idempotent(tmp_path, session):
     assert isos.list_iso_directories(session) == [str(tmp_path)]
 
 
-def test_get_pxe_isos_unconfigured_returns_empty_list():
+def test_get_pxe_isos_unconfigured_returns_the_builtins():
     token = make_token(["vm-operator"])
     resp = client.get("/api/isos/pxe-isos", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
-    assert resp.json() == []
+    assert [p["filename"] for p in resp.json()] == ["netboot.xyz.iso", "ipxe.iso"]
 
 
 def test_get_pxe_isos_returns_configured_values(monkeypatch):
