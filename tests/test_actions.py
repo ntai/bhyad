@@ -9,23 +9,33 @@ from tests.conftest import insert_guest
 
 
 class FakeProcess:
-    def __init__(self, pid: int, exited: bool = False):
+    def __init__(self, pid: int, exited: bool = False, exit_code: int = 1):
         self.pid = pid
         self._exited = exited
+        # 1 ("powered off") by default -- _supervise_reboot's own thread
+        # calls .wait() on every successful start_guest() now, and most
+        # tests don't care about that path at all, so the default must
+        # never look like a reboot (0) or it'd trigger an unexpected
+        # extra launch call racing with the test's own assertions.
+        self.exit_code = exit_code
 
     def poll(self):
         return 1 if self._exited else None
 
+    def wait(self):
+        return self.exit_code
+
 
 class FakeLaunch:
-    def __init__(self, pid: int = 4242, exited: bool = False):
+    def __init__(self, pid: int = 4242, exited: bool = False, exit_code: int = 1):
         self.calls: list[list[str]] = []
         self.pid = pid
         self.exited = exited
+        self.exit_code = exit_code
 
     def __call__(self, argv, log_path):
         self.calls.append(argv)
-        return FakeProcess(self.pid, self.exited)
+        return FakeProcess(self.pid, self.exited, self.exit_code)
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +63,89 @@ def guest(tmp_path, db_session):
         networks=[{"type": "virtio-net", "switch": "public", "mac": "58:9c:fc:00:00:01"}],
     )
     return tmp_path, guest_dir
+
+
+class SyncThread:
+    """Replaces threading.Thread for tests that need the
+    _supervise_reboot chain to actually run deterministically, inline,
+    rather than racing a real background thread -- .start() just calls
+    the target synchronously instead of spawning anything."""
+
+    def __init__(self, target, args=(), daemon=None):
+        self._target = target
+        self._args = args
+
+    def start(self):
+        self._target(*self._args)
+
+
+def test_supervise_reboot_does_nothing_on_normal_exit(db_session, monkeypatch):
+    calls = []
+    monkeypatch.setattr(actions, "start_guest", lambda *a, **kw: calls.append((a, kw)))
+
+    actions._supervise_reboot("web1", FakeProcess(pid=1, exit_code=1), relaunch_count=0)
+
+    assert calls == []
+
+
+def test_supervise_reboot_relaunches_on_exit_code_zero(db_session, monkeypatch):
+    calls = []
+    monkeypatch.setattr(actions, "start_guest", lambda session, name, **kw: calls.append((name, kw)))
+
+    actions._supervise_reboot("web1", FakeProcess(pid=1, exit_code=0), relaunch_count=0)
+
+    assert calls == [("web1", {"_reboot_relaunches": 1})]
+
+
+def test_supervise_reboot_swallows_a_failed_relaunch(db_session, monkeypatch):
+    def fake_start_guest(session, name, **kw):
+        raise actions.VmActionError("start", name, "boom")
+
+    monkeypatch.setattr(actions, "start_guest", fake_start_guest)
+
+    # Must not raise -- this runs unsupervised in a background thread in
+    # the real app, with nothing to catch an exception that escaped it.
+    actions._supervise_reboot("web1", FakeProcess(pid=1, exit_code=0), relaunch_count=0)
+
+
+def test_start_guest_relaunches_on_guest_reboot(guest, db_session, monkeypatch):
+    datastore_path, guest_dir = guest
+    # First launch "reboots" (exit 0, e.g. a one-time firmware reset
+    # after an interactive boot-menu selection); the relaunch's own
+    # process exits 1 ("powered off") once *its* supervisor checks it,
+    # i.e. a normal, healthy run with no further reboot to chase.
+    exit_codes = iter([0, 1])
+
+    class OneTimeRebootLaunch(FakeLaunch):
+        def __call__(self, argv, log_path):
+            self.calls.append(argv)
+            return FakeProcess(self.pid, exit_code=next(exit_codes))
+
+    launch = OneTimeRebootLaunch()
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+    monkeypatch.setattr(actions.threading, "Thread", SyncThread)
+
+    actions.start_guest(db_session, "web1")
+
+    assert len(launch.calls) == 2
+
+
+def test_start_guest_stops_relaunching_after_max_reboot_attempts(guest, db_session, monkeypatch):
+    datastore_path, guest_dir = guest
+    # Every single launch "reboots" immediately -- a guest genuinely
+    # stuck in a reset loop -- so this must stop on its own rather than
+    # recursing forever.
+    launch = FakeLaunch(exit_code=0)
+    monkeypatch.setattr(actions, "_launch_bhyve", launch)
+    monkeypatch.setattr(actions, "_vmm_exists", lambda name: False)
+    monkeypatch.setattr(netconf, "create_tap", lambda guest_name, index, switch: "tap7")
+    monkeypatch.setattr(actions.threading, "Thread", SyncThread)
+
+    actions.start_guest(db_session, "web1")
+
+    assert len(launch.calls) == actions._MAX_REBOOT_RELAUNCHES + 1
 
 
 def test_start_guest_launches_bhyve_and_writes_state(guest, db_session, monkeypatch):

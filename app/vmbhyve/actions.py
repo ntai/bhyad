@@ -7,11 +7,13 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from ..db import get_session_factory
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
 from . import bhyve, cloud_init, netconf
@@ -802,9 +804,13 @@ def _ensure_stopped(name: str, guest_dir: Path) -> None:
     vmm instance from a crash) before we launch a fresh bhyve.
 
     We don't tear this down the moment `stop` is called: bhyve needs to
-    finish its own ACPI shutdown first, and we have no supervisor process
-    watching for that (see stop_guest). So cleanup is deferred to the next
-    start instead.
+    finish its own ACPI shutdown first, and nothing watches for *that*
+    (see stop_guest) — cleanup is deferred to the next start instead.
+    (There is a supervisor for the one other case where bhyve exits on
+    its own without being asked to — a guest-requested reboot, bhyve
+    exit status 0 — see start_guest's _supervise_reboot; it just isn't
+    involved here, since a deliberate stop/poweroff/crash exits with a
+    different status and that supervisor does nothing for it either.)
     """
     pid = _read_pid(guest_dir)
     state = guest_process_state(pid, name) if pid is not None else "gone"
@@ -829,9 +835,18 @@ def _ensure_stopped(name: str, guest_dir: Path) -> None:
 
 _MAX_START_ATTEMPTS = 3
 _START_SETTLE_SECONDS = 0.4
+# How many times in a row this will auto-relaunch a guest that keeps
+# rebooting itself (see _supervise_reboot) before giving up and leaving
+# it stopped — a circuit breaker against a guest genuinely stuck in a
+# reset loop (e.g. corrupted UEFI NVRAM) spinning forever unsupervised.
+# A real, explicit start (the normal API/autostart path) always starts
+# this back at 0 — only a reboot-triggered relaunch increments it.
+_MAX_REBOOT_RELAUNCHES = 3
 
 
-def start_guest(session: Session, name: str, *, wait_for_vnc: bool = False) -> None:
+def start_guest(
+    session: Session, name: str, *, wait_for_vnc: bool = False, _reboot_relaunches: int = 0
+) -> None:
     if not is_valid_name(name):
         raise VmActionError("start", name, "invalid guest name")
 
@@ -899,6 +914,10 @@ def start_guest(session: Session, name: str, *, wait_for_vnc: bool = False) -> N
             (guest_dir / _RUN_LOCK).write_text(socket.gethostname())
             if plan.console_lines:
                 (guest_dir / _CONSOLE).write_text("\n".join(plan.console_lines) + "\n")
+            if _reboot_relaunches < _MAX_REBOOT_RELAUNCHES:
+                threading.Thread(
+                    target=_supervise_reboot, args=(name, process, _reboot_relaunches), daemon=True
+                ).start()
             return
 
         # bhyve exited within the settle window — most commonly a VNC
@@ -921,6 +940,35 @@ def start_guest(session: Session, name: str, *, wait_for_vnc: bool = False) -> N
 def _launch_bhyve(argv: list[str], log_path: Path) -> subprocess.Popen:
     with log_path.open("ab") as log:
         return subprocess.Popen(argv, cwd="/", stdout=log, stderr=log, start_new_session=True)
+
+
+def _supervise_reboot(name: str, process: subprocess.Popen, relaunch_count: int) -> None:
+    """bhyve(8) exits — it never restarts itself — with a status
+    documented in its own EXIT STATUS section: 0 means the guest
+    requested a reboot (a guest `reboot` command, or e.g. firmware
+    performing an internal reset after an interactive boot-menu
+    selection — confirmed empirically), anything else (1 powered off, 2
+    halted, 3 triple fault, 4 error, 5 suspended) means it's really
+    done. vm-bhyve's own wrapper relaunches on exactly that status;
+    nothing here did, so a guest-triggered reboot just looked like the
+    VM silently stopping. Runs in its own thread (spawned once per
+    successful start_guest, see there) since process.wait() blocks for
+    as long as the guest runs — could be indefinitely.
+
+    Relaunching is just calling start_guest again: a bhyve exit leaves
+    its vmm device and taps in the same lazily-reconciled state a crash
+    would (see _ensure_stopped's own docstring on why — there's no
+    supervisor to tear them down the instant bhyve exits), so the normal
+    start path's existing cleanup handles it with no special-casing."""
+    if process.wait() != 0:
+        return
+    session = get_session_factory()()
+    try:
+        start_guest(session, name, _reboot_relaunches=relaunch_count + 1)
+    except VmActionError:
+        pass
+    finally:
+        session.close()
 
 
 def _tail_log(log_path: Path, max_bytes: int = 2000) -> str:
