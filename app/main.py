@@ -52,12 +52,23 @@ app.add_middleware(
 # no Authorization header needs the double-submit check.
 _CSRF_PROTECTED_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
+# /api/auth/login itself must stay exempt: it doesn't consume an existing
+# session's privilege (the whole point of CSRF protection), and a *stale*
+# bhyad_session cookie — left over from a session that expired without an
+# explicit logout — would otherwise still be enough to trip the check
+# above on the very next login attempt, since authProvider.login's fetch
+# has no CSRF cookie of its own to echo back yet. Confirmed the hard way
+# on hathor: an expired session redirected to /login, and the login POST
+# that followed 403'd until the stale cookie happened to fall out.
+_CSRF_EXEMPT_PATHS = {"/api/auth/login"}
+
 
 @app.middleware("http")
 async def _csrf_protect(request: Request, call_next):
     if (
         request.method in _CSRF_PROTECTED_METHODS
         and request.url.path.startswith("/api/")
+        and request.url.path not in _CSRF_EXEMPT_PATHS
         and "authorization" not in request.headers
         and SESSION_COOKIE in request.cookies
     ):

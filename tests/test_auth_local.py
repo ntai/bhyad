@@ -128,6 +128,22 @@ class TestCsrfMiddleware:
         resp = client.post("/api/auth/login", json={"username": "alice", "password": "x"})
         assert resp.status_code == 404  # local-only route, global test app is keycloak-backed — not 403
 
+    def test_login_is_not_csrf_blocked_by_a_stale_session_cookie(self):
+        # Confirmed the hard way on hathor: a session that expires (rather
+        # than an explicit /logout, which deletes both cookies) leaves
+        # bhyad_session sitting in the browser. The next login attempt's
+        # POST still carries that stale cookie, and authProvider.login's
+        # fetch (unlike apiClient's requests) never had a CSRF cookie of
+        # its own to echo back — so without an explicit exemption, this
+        # 403'd instead of reaching the real login logic (404 here, same
+        # "local-only route, global test app is keycloak-backed" as above).
+        resp = client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "x"},
+            cookies={"bhyad_session": "stale-expired-token"},
+        )
+        assert resp.status_code == 404
+
 
 class TestAuthLocalModule:
     def test_is_in_access_group_via_supplementary_membership(self, local_settings, monkeypatch):
