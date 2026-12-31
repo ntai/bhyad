@@ -47,6 +47,15 @@ export function Dashboard() {
   const datastoresTotal = datastores.reduce((sum, d) => sum + d.total_bytes, 0);
   const datastorePercent = usagePercent(datastoresUsed, datastoresTotal);
 
+  // cpu_percent is %-of-one-core (ps -o %cpu summed across a guest's own
+  // vCPU threads — can run well past 100 for a busy multi-vCPU guest), so
+  // summing it across VMs and dividing by 100 gives host cores currently
+  // busy running VM workloads — comparable to host.cpu_count the same way
+  // allocatedToRunningBytes above is comparable to memoryTotal.
+  const vmCoresUsed = runningVms.reduce((sum, vm) => sum + (vm.cpu_percent ?? 0), 0) / 100;
+  const hostCores = host?.cpu_count ?? null;
+  const cpuPercent = hostCores != null ? Math.min(100, usagePercent(vmCoresUsed, hostCores)) : 0;
+
   return (
     <div>
       <Typography.Title level={4}>{host?.hostname ?? "Host"}</Typography.Title>
@@ -89,7 +98,17 @@ export function Dashboard() {
       </Row>
 
       <Row gutter={16} style={{ marginTop: 16 }}>
-        <Col span={12}>
+        <Col span={8}>
+          <Card title="CPU">
+            <Progress percent={cpuPercent} strokeColor={usageColor(cpuPercent)} />
+            <Typography.Text type="secondary">
+              {hostCores != null
+                ? `${vmCoresUsed.toFixed(1)} of ${hostCores} cores busy running VMs`
+                : "-"}
+            </Typography.Text>
+          </Card>
+        </Col>
+        <Col span={8}>
           <Card title="Memory">
             <Progress percent={allocatedPercent} strokeColor={usageColor(allocatedPercent)} />
             <Typography.Text type="secondary">
@@ -99,7 +118,7 @@ export function Dashboard() {
             </Typography.Text>
           </Card>
         </Col>
-        <Col span={12}>
+        <Col span={8}>
           <Card title={<Typography.Text><DatabaseOutlined /> Datastores</Typography.Text>}>
             <Progress percent={datastorePercent} strokeColor={usageColor(datastorePercent)} />
             <Typography.Text type="secondary">

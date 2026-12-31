@@ -69,9 +69,18 @@ export function VmList() {
             cpuPercent === null ? (
               "-"
             ) : (
-              <Tag color={cpuPercent >= 80 ? "red" : cpuPercent >= 40 ? "orange" : "default"}>
-                {Math.round(cpuPercent)}%
-              </Tag>
+              <Tooltip title={`${Math.round(cpuPercent)}%`}>
+                <div style={{ width: 48, height: 8, borderRadius: 4, background: "#f0f0f0" }}>
+                  <div
+                    style={{
+                      width: `${Math.min(100, cpuPercent)}%`,
+                      height: "100%",
+                      borderRadius: 4,
+                      background: cpuPercent >= 80 ? "#ff4d4f" : cpuPercent >= 40 ? "#fa8c16" : "#52c41a",
+                    }}
+                  />
+                </div>
+              </Tooltip>
             )
           }
         />
