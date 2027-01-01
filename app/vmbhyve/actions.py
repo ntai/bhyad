@@ -16,8 +16,15 @@ from sqlalchemy.orm import Session
 from ..db import get_session_factory
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
-from . import bhyve, cloud_init, netconf, zfs
-from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest, to_config_dict
+from . import bhyve, cloud_init, netconf, serial_log, zfs
+from .guest import (
+    GuestStatus,
+    guest_process_state,
+    is_valid_name,
+    load_guest,
+    serial_device_path,
+    to_config_dict,
+)
 
 _PIDFILE = "bhyad.pid"
 _TAPFILE = "bhyad.taps"
@@ -986,6 +993,9 @@ def start_guest(
             (guest_dir / _RUN_LOCK).write_text(socket.gethostname())
             if plan.console_lines:
                 (guest_dir / _CONSOLE).write_text("\n".join(plan.console_lines) + "\n")
+            device_path = serial_device_path(guest_dir)
+            if device_path is not None:
+                serial_log.start(name, device_path)
             if _reboot_relaunches < _MAX_REBOOT_RELAUNCHES:
                 threading.Thread(
                     target=_supervise_reboot, args=(name, process, _reboot_relaunches), daemon=True
@@ -1031,8 +1041,13 @@ def _supervise_reboot(name: str, process: subprocess.Popen, relaunch_count: int)
     its vmm device and taps in the same lazily-reconciled state a crash
     would (see _ensure_stopped's own docstring on why — there's no
     supervisor to tear them down the instant bhyve exits), so the normal
-    start path's existing cleanup handles it with no special-casing."""
+    start path's existing cleanup handles it with no special-casing.
+
+    Also where the always-on serial capture (serial_log.py) gets torn
+    down on a real (non-reboot) exit — a relaunch instead gets a fresh
+    one from start_guest's own call, same fd-per-launch reasoning."""
     if process.wait() != 0:
+        serial_log.stop(name)
         return
     session = get_session_factory()()
     try:

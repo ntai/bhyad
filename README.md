@@ -146,10 +146,22 @@ directory keeps working, without snapshots.
 
 The VM page's **Console** button opens the graphical display and the first
 serial port in the browser. The guest must be set up to use `com1` (for
-example `console=ttyS0` on Linux) to show anything on the serial tab. Only one
-viewer at a time can hold the serial port; close any `cu -l /dev/nmdm-...`
-session first. Behind a reverse proxy, WebSocket upgrades must be passed
-through (see `deploy/nginx/`).
+example `console=ttyS0` on Linux) to show anything on the serial tab.
+
+Every running guest's serial output is captured continuously to
+`/var/log/bhyad/serial/<name>.log` (a Python `RotatingFileHandler`, 10MB x
+5 files by default) from the moment it starts, whether or not anyone's
+watching — useful for a boot or graphics problem you only notice after the
+fact. The browser console is just a live tee of that same capture, so any
+number of tabs can watch a guest's serial output at once now. Raw bytes are
+decoded best-effort straight into the log (invalid sequences get replaced,
+not dropped or cleaned up) — VT100/ANSI control codes and all, since having
+the actual data matters more than a tidy transcript. Don't also run a manual
+`cu -l /dev/nmdm-<name>.1B` session against the same guest — bhyad already
+holds that side open for as long as the guest runs.
+
+Behind a reverse proxy, WebSocket upgrades must be passed through (see
+`deploy/nginx/`).
 
 ## Migrating from vm-bhyve
 

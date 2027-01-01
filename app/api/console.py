@@ -1,13 +1,18 @@
 """Browser console: WebSocket bridges to a running guest's serial port
-(nmdm) and graphical display (bhyve's fbuf VNC server)."""
+and graphical display (bhyve's fbuf VNC server).
+
+The serial side doesn't open the nmdm device itself any more -- it's a
+downstream reader of app/vmbhyve/serial_log.py's always-on capture
+(started alongside bhyve, see actions.start_guest), which is the one
+and only thing that ever has the device open. That also means several
+browser tabs can watch the same guest's serial console at once now --
+each gets its own fanned-out copy -- where only one used to be allowed
+at a time."""
 
 from __future__ import annotations
 
 import asyncio
-import os
-import tty
 from collections.abc import Awaitable, Callable
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
@@ -15,13 +20,10 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, st
 from .. import auth
 from ..config import get_settings
 from ..db import get_session_factory
+from ..vmbhyve import serial_log
 from ..vmbhyve.guest import Guest, GuestStatus, load_guest
 
 router = APIRouter(prefix="/api/vms", tags=["console"])
-
-# A nmdm device hands each byte to just one reader, so two viewers would each
-# see part of the output.
-_serial_in_use: set[str] = set()
 
 _NOT_FOUND = 4404
 _UNAVAILABLE = 4409
@@ -69,18 +71,6 @@ async def _open(websocket: WebSocket, name: str) -> Guest | None:
     return None
 
 
-def _serial_device(guest: Guest) -> str | None:
-    try:
-        lines = (guest.path / "console").read_text().splitlines()
-    except FileNotFoundError:
-        return None
-    for line in lines:
-        key, _, value = line.partition("=")
-        if key.startswith("com"):
-            return value
-    return None
-
-
 async def _bridge(
     websocket: WebSocket,
     read: Callable[[], Awaitable[bytes]],
@@ -119,61 +109,27 @@ async def _bridge(
         pass  # the browser already went away
 
 
-async def _ready(fd: int, *, writing: bool = False) -> None:
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-    add, remove = (loop.add_writer, loop.remove_writer) if writing else (loop.add_reader, loop.remove_reader)
-    add(fd, lambda: future.done() or future.set_result(None))
-    try:
-        await future
-    finally:
-        remove(fd)
-
-
-async def _bridge_tty(websocket: WebSocket, path: str) -> None:
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    try:
-        tty.setraw(fd)
-
-        async def read() -> bytes:
-            while True:
-                await _ready(fd)
-                try:
-                    return os.read(fd, 4096)
-                except BlockingIOError:
-                    continue
-
-        async def write(data: bytes) -> None:
-            while data:
-                try:
-                    data = data[os.write(fd, data) :]
-                except BlockingIOError:
-                    await _ready(fd, writing=True)
-
-        await _bridge(websocket, read, write)
-    finally:
-        os.close(fd)
-
-
 @router.websocket("/{name}/console/serial")
 async def serial_console(websocket: WebSocket, name: str) -> None:
     guest = await _open(websocket, name)
     if guest is None:
         return
-    device = _serial_device(guest)
-    if device is None or not Path(device).exists():
+    entry = serial_log.subscribe(name)
+    if entry is None:
         await websocket.close(code=_UNAVAILABLE, reason="this VM has no serial device")
         return
-    if name in _serial_in_use:
-        await websocket.close(code=_UNAVAILABLE, reason="serial console is already open elsewhere")
-        return
-    _serial_in_use.add(name)
+    _, queue = entry
+
+    async def read() -> bytes:
+        return await queue.get()
+
+    async def write(data: bytes) -> None:
+        serial_log.write(name, data)
+
     try:
-        await _bridge_tty(websocket, device)
-    except OSError as exc:
-        await websocket.close(code=_UNAVAILABLE, reason=f"serial device: {exc.strerror}"[:120])
+        await _bridge(websocket, read, write)
     finally:
-        _serial_in_use.discard(name)
+        serial_log.unsubscribe(name, entry)
 
 
 @router.websocket("/{name}/console/vnc")

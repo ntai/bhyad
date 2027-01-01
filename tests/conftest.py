@@ -28,6 +28,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from app import auth
 from app.db import Base, get_engine
 from app.models import GuestDisk, GuestNetwork, GuestRecord
+from app.vmbhyve import serial_log
+
+# Defense in depth alongside the autouse fixture below: if anything ever
+# does reach _logger_for for real in a test, it writes somewhere safe
+# rather than the real, root-owned /var/log/bhyad/serial.
+serial_log.LOG_DIR = Path(tempfile.mkdtemp(prefix="bhyad-test-serial-")) / "serial"
 
 _private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _public_key = _private_key.public_key()
@@ -120,6 +126,26 @@ def insert_guest(
         session.add(GuestNetwork(guest_name=name, network_index=index, **network))
     session.commit()
     return guest
+
+
+@pytest.fixture(autouse=True)
+def _no_real_serial_capture(monkeypatch):
+    """actions.start_guest always tries to start an always-on serial
+    capture (app/vmbhyve/serial_log.py) alongside a real launch. On a
+    real FreeBSD box -- unlike most CI, and confirmed the hard way here
+    -- a /dev/nmdm-*.{1A,1B} path actually opens successfully (nmdm is
+    a cloning device: devfs creates the pair on first open, whether or
+    not a real bhyve process is behind it), so without this, every
+    single test exercising a successful start_guest spun up a real
+    background capture thread against a throwaway nmdm pair nothing
+    else ever closes -- ballooning the whole suite from seconds to
+    minutes. Tests that specifically exercise serial_log/the browser
+    console (test_serial_log.py, test_console.py) call its real
+    functions directly themselves, bypassing actions.py and this patch
+    entirely."""
+    from app.vmbhyve import actions
+
+    monkeypatch.setattr(actions, "serial_device_path", lambda guest_dir: None)
 
 
 @pytest.fixture(autouse=True)

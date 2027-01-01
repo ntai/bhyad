@@ -296,6 +296,26 @@ def _read_vnc_info(guest_dir: Path, config: dict[str, str]) -> VncInfo | None:
     return VncInfo(listen=listen, port=int(port), resolution=config.get("graphics_res"))
 
 
+def serial_device_path(guest_dir: Path) -> str | None:
+    """The host-side nmdm endpoint for this guest's primary (com1)
+    serial port -- the "B" side bhyve.py wires up when it launches
+    (see bhyve.build_plan's console_lines), meant for something
+    external to open and read/write; bhyve itself holds the "A" side.
+    Used both by actions.start_guest (to start/restart the always-on
+    capture in serial_log.py) and the browser console (which is now
+    just one more reader of that same capture, not of the device
+    directly)."""
+    try:
+        lines = (guest_dir / "console").read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.startswith("com"):
+            return value
+    return None
+
+
 def to_config_dict(row: GuestRecord, disks: list[GuestDisk], networks: list[GuestNetwork]) -> dict[str, str]:
     """Reconstructs the same flat disk{N}_*/network{N}_*/cpu/memory/...
     dict shape parse_conf() used to produce from a guest's .conf file —

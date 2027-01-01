@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import socket
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -12,12 +11,23 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.api import console
 from app.main import app
+from app.vmbhyve import serial_log
 from app.vmbhyve.guest import GuestStatus, VncInfo
 
 from .conftest import make_token
 
 SERIAL = "/api/vms/web/console/serial"
 VNC = "/api/vms/web/console/vnc"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_serial_log_state(tmp_path, monkeypatch):
+    """These tests start real serial_log captures -- never point them at
+    the real /var/log/bhyad/serial, and never let a cached logger from
+    one test keep pointing at a previous test's tmp_path."""
+    monkeypatch.setattr(serial_log, "LOG_DIR", tmp_path / "serial")
+    monkeypatch.setattr(serial_log, "_loggers", {})
+    monkeypatch.setattr(serial_log, "_captures", {})
 
 
 def _headers() -> dict[str, str]:
@@ -61,31 +71,50 @@ def test_accepts_cookie_from_own_origin(monkeypatch, tmp_path):
 
 
 def test_serial_bridges_both_ways(monkeypatch, tmp_path):
+    """The websocket is a downstream reader of serial_log's own capture
+    now, not something that opens the device itself -- so this starts
+    that capture directly (same as actions.start_guest would) rather
+    than just writing a console file."""
     master, slave = os.openpty()
     try:
-        (tmp_path / "console").write_text(f"com1={os.ttyname(slave)}\n")
+        serial_log.start("web", os.ttyname(slave))
         _guest(monkeypatch, tmp_path)
         with TestClient(app).websocket_connect(SERIAL, headers=_headers()) as ws:
             ws.send_bytes(b"ls\r")
             assert os.read(master, 100) == b"ls\r"
             os.write(master, b"ok\r\n")
             assert ws.receive_bytes() == b"ok\r\n"
-            # Closing the tab must free the console by itself. Wait for that
-            # before leaving the block, which would cancel the app task.
-            ws.close()
-            deadline = time.monotonic() + 5
-            while console._serial_in_use and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert console._serial_in_use == set()
     finally:
+        serial_log.stop("web")
         os.close(master)
         os.close(slave)
 
 
-def test_second_serial_viewer_is_refused(monkeypatch, tmp_path):
+def test_multiple_serial_viewers_get_the_same_broadcast(monkeypatch, tmp_path):
+    """A nmdm device only ever hands bytes to one reader -- but that
+    reader is now always serial_log's own capture thread, so any number
+    of browser tabs can watch the same guest at once, each getting a
+    fanned-out copy (unlike the old direct-open design, which refused
+    a second simultaneous viewer outright)."""
+    master, slave = os.openpty()
+    try:
+        serial_log.start("web", os.ttyname(slave))
+        _guest(monkeypatch, tmp_path)
+        client = TestClient(app)
+        with client.websocket_connect(SERIAL, headers=_headers()) as ws1:
+            with client.websocket_connect(SERIAL, headers=_headers()) as ws2:
+                os.write(master, b"hello\r\n")
+                assert ws1.receive_bytes() == b"hello\r\n"
+                assert ws2.receive_bytes() == b"hello\r\n"
+    finally:
+        serial_log.stop("web")
+        os.close(master)
+        os.close(slave)
+
+
+def test_serial_console_unavailable_with_no_capture_running(monkeypatch, tmp_path):
     (tmp_path / "console").write_text("com1=/dev/null\n")
     _guest(monkeypatch, tmp_path)
-    monkeypatch.setattr(console, "_serial_in_use", {"web"})
     assert _close_code(TestClient(app), SERIAL, headers=_headers()) == 4409
 
 
