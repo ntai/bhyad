@@ -1267,6 +1267,44 @@ def test_update_guest_rejects_unsupported_graphics_resolution(guest, db_session)
         actions.update_guest(db_session, "web1", cpu=None, memory=None, graphics_res="4096x2160")
 
 
+def test_update_disk_type_changes_controller(guest, db_session):
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))
+    db_session.commit()
+
+    actions.update_disk_type(db_session, "web1", index=0, disk_type="ahci-hd")
+
+    disk = db_session.query(GuestDisk).filter_by(guest_name="web1", disk_index=0).one()
+    assert disk.type == "ahci-hd"
+    assert disk.dev == "file"
+    assert disk.name == "disk0.img"
+
+
+def test_update_disk_type_rejects_unsupported_type(guest, db_session):
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))
+    db_session.commit()
+
+    with pytest.raises(actions.VmActionError, match="unsupported disk type"):
+        actions.update_disk_type(db_session, "web1", index=0, disk_type="nvme")
+
+
+def test_update_disk_type_rejects_cdrom(guest, db_session):
+    db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="ahci-cd", dev="file", name="seed.iso"))
+    db_session.commit()
+
+    with pytest.raises(actions.VmActionError, match="CD-ROM"):
+        actions.update_disk_type(db_session, "web1", index=0, disk_type="ahci-hd")
+
+
+def test_update_disk_type_missing_disk_raises(guest, db_session):
+    with pytest.raises(actions.VmActionError, match="does not exist"):
+        actions.update_disk_type(db_session, "web1", index=0, disk_type="ahci-hd")
+
+
+def test_update_disk_type_missing_guest_raises(db_session):
+    with pytest.raises(actions.VmActionError, match="not found"):
+        actions.update_disk_type(db_session, "ghost", index=0, disk_type="ahci-hd")
+
+
 def test_add_disk_allocates_next_index(guest, db_session):
     datastore_path, guest_dir = guest
     db_session.add(GuestDisk(guest_name="web1", disk_index=0, type="virtio-blk", dev="file", name="disk0.img"))

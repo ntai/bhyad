@@ -732,6 +732,49 @@ def test_detach_disk_not_found_vm(datastore):
     assert resp.status_code == 404
 
 
+def test_update_disk_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.patch(
+        "/api/vms/web1/disks/0", json={"type": "ahci-hd"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
+
+
+def test_update_disk(datastore, monkeypatch):
+    captured = {}
+
+    def fake_update(session, name, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(actions, "update_disk_type", fake_update)
+    token = make_token(["vm-operator"])
+    resp = client.patch(
+        "/api/vms/web1/disks/0", json={"type": "ahci-hd"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    assert captured == {"index": 0, "disk_type": "ahci-hd"}
+
+
+def test_update_disk_conflict_surfaces_as_409(datastore, monkeypatch):
+    def fake_update(session, name, **kwargs):
+        raise actions.VmActionError("update-disk", name, "disk0 is a CD-ROM, not a changeable disk type")
+
+    monkeypatch.setattr(actions, "update_disk_type", fake_update)
+    token = make_token(["vm-operator"])
+    resp = client.patch(
+        "/api/vms/web1/disks/0", json={"type": "ahci-hd"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
+
+
+def test_update_disk_not_found_vm(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.patch(
+        "/api/vms/missing/disks/0", json={"type": "ahci-hd"}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
+
+
 def test_add_network_requires_operator_role(datastore):
     token = make_token(["vm-viewer"])
     resp = client.post(

@@ -154,6 +154,10 @@ class CdromAttach(BaseModel):
     boot_first: bool = False
 
 
+class DiskTypeUpdate(BaseModel):
+    type: str
+
+
 class PxeIsoOut(BaseModel):
     label: str
     url: str

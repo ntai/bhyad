@@ -242,7 +242,8 @@ export interface paths {
         delete: operations["detach_disk_api_vms__name__disks__index__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update Disk */
+        patch: operations["update_disk_api_vms__name__disks__index__patch"];
         trace?: never;
     };
     "/api/vms/{name}/disks/{index}/copy": {
@@ -1267,6 +1268,11 @@ export interface components {
             /** Filename */
             filename?: string | null;
         };
+        /** DiskTypeUpdate */
+        DiskTypeUpdate: {
+            /** Type */
+            type: string;
+        };
         /** FrontendConfigOut */
         FrontendConfigOut: {
             /** Auth Backend */
@@ -2177,6 +2183,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VmDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_disk_api_vms__name__disks__index__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiskTypeUpdate"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

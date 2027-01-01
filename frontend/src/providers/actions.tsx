@@ -210,6 +210,18 @@ export function useVmAction() {
     onError,
   });
 
+  const updateDiskType = useMutation({
+    mutationFn: async ({ name, index, type }: { name: string; index: number; type: string }) =>
+      unwrap(
+        await apiClient.PATCH("/api/vms/{name}/disks/{index}", {
+          params: { path: { name, index } },
+          body: { type },
+        }),
+      ),
+    onSuccess: (_data, { name }) => invalidateVm(name),
+    onError,
+  });
+
   const addNetwork = useMutation({
     mutationFn: async ({ name, switch: sw }: { name: string; switch?: string }) =>
       unwrap(
@@ -271,6 +283,7 @@ export function useVmAction() {
     reattachSeedIso,
     attachCdrom,
     detachDisk,
+    updateDiskType,
     addNetwork,
     removeNetwork,
     locateIp,

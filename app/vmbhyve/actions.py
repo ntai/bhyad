@@ -33,6 +33,15 @@ _DEFAULT_GRAPHICS_RES = "1920x1200"
 GRAPHICS_RESOLUTIONS = frozenset(
     {"1920x1200", "1920x1080", "1600x1200", "1280x1024", "1024x768", "800x600"}
 )
+# The two disk-controller emulations a user would actually choose between
+# for a regular disk (see bhyve.py's build_plan, which passes disk_type
+# straight through to bhyve's -s flag untouched) — virtio-blk is the
+# lower-overhead, higher-throughput default for any guest with a virtio
+# driver (every modern Linux/BSD); ahci-hd fully emulates a SATA disk, no
+# special guest driver needed at all, at the cost of more host CPU per
+# I/O. ahci-cd (an attached ISO/cdrom) is a media type, not a disk-bus
+# choice, so it's deliberately excluded here.
+DISK_TYPES = frozenset({"virtio-blk", "ahci-hd"})
 _SIZE_MULTIPLIERS = {"k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
 
 
@@ -357,6 +366,30 @@ def update_guest(
         if graphics_res not in GRAPHICS_RESOLUTIONS:
             raise VmActionError("update", name, f"unsupported graphics resolution: {graphics_res!r}")
         row.graphics_res = graphics_res
+    session.commit()
+
+
+def update_disk_type(session: Session, name: str, *, index: int, disk_type: str) -> None:
+    """Rewrite disk{index}'s controller emulation (see DISK_TYPES) without
+    touching its dev/name — the backing file/device is reused as-is under
+    the new controller. Takes effect on the next start, same caveat as
+    update_guest: a running guest's bhyve process already has its -s
+    flags locked in regardless of what the database says afterward."""
+    if not is_valid_name(name):
+        raise VmActionError("update-disk", name, "invalid guest name")
+    if disk_type not in DISK_TYPES:
+        raise VmActionError("update-disk", name, f"unsupported disk type: {disk_type!r}")
+    if storage_guests.get_guest(session, name) is None:
+        raise VmActionError("update-disk", name, "guest not found")
+
+    disks = storage_guests.list_disks(session, name)
+    target = next((d for d in disks if d.disk_index == index), None)
+    if target is None:
+        raise VmActionError("update-disk", name, f"disk{index} does not exist")
+    if target.type == "ahci-cd":
+        raise VmActionError("update-disk", name, f"disk{index} is a CD-ROM, not a changeable disk type")
+
+    target.type = disk_type
     session.commit()
 
 

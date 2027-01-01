@@ -16,6 +16,7 @@ from ..schemas import (
     DiskCopyJobOut,
     DiskCopyRequest,
     DiskCreate,
+    DiskTypeUpdate,
     LocateIpResult,
     NetworkCreate,
     VmCreate,
@@ -258,6 +259,24 @@ def detach_disk(
     _require_guest(session, name)
     try:
         actions.detach_disk(session, name, index=index, delete_file=delete_file)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    guest = load_guest(session, name)
+    assert guest is not None
+    return _detail(session, guest)
+
+
+@router.patch("/{name}/disks/{index}", response_model=VmDetail)
+def update_disk(
+    name: str,
+    index: int,
+    payload: DiskTypeUpdate,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> VmDetail:
+    _require_guest(session, name)
+    try:
+        actions.update_disk_type(session, name, index=index, disk_type=payload.type)
     except actions.VmActionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     guest = load_guest(session, name)

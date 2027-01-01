@@ -48,6 +48,17 @@ export const GRAPHICS_RESOLUTIONS = [
   "800x600",
 ];
 
+// Mirrors app.vmbhyve.actions.DISK_TYPES — the two disk-controller
+// emulations a user would actually toggle between for a regular disk.
+// virtio-blk: lower host CPU overhead, higher throughput, needs a virtio
+// driver (every modern Linux/BSD has one built in). ahci-hd: fully
+// emulated SATA, no special guest driver needed, more host CPU per I/O —
+// the fallback for a guest OS without virtio support.
+export const DISK_TYPES = [
+  { value: "virtio-blk", label: "virtio-blk" },
+  { value: "ahci-hd", label: "ahci-hd" },
+];
+
 // Self-service account changes (your own password/email) still link out
 // to Keycloak's own account console. Admin user management, by contrast,
 // is bhyad's own "Users" page (src/pages/users) — see providers/users.ts.

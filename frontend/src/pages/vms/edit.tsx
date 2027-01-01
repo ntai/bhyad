@@ -17,6 +17,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   TreeSelect,
   Typography,
   type FormInstance,
@@ -47,7 +48,7 @@ import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
 import { LocateIpButton } from "../../components/locate-ip-button";
-import { GRAPHICS_RESOLUTIONS } from "../../providers/constants";
+import { DISK_TYPES, GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
 type VmUpdate = components["schemas"]["VmUpdate"];
@@ -105,6 +106,7 @@ export function VmEditPage() {
     reattachSeedIso,
     attachCdrom,
     detachDisk,
+    updateDiskType,
     addNetwork,
     removeNetwork,
     deleteVm,
@@ -320,7 +322,31 @@ export function VmEditPage() {
       </Space>
       <Table dataSource={disks} rowKey="index" pagination={false} size="small">
         <Table.Column dataIndex="index" title="#" width={40} />
-        <Table.Column dataIndex="type" title="Type" width={90} ellipsis />
+        <Table.Column
+          dataIndex="type"
+          title={
+            <Tooltip title="virtio-blk: lower overhead, needs a virtio driver. ahci-hd: fully emulated SATA, works with any guest. Changing this takes effect on the next start.">
+              Type
+            </Tooltip>
+          }
+          width={130}
+          render={(type: string, disk: VmDetail["disks"][number]) =>
+            type === "ahci-cd" ? (
+              type
+            ) : (
+              <Select
+                size="small"
+                value={type}
+                style={{ width: "100%" }}
+                options={DISK_TYPES}
+                loading={updateDiskType.isPending && updateDiskType.variables?.index === disk.index}
+                onChange={(value) =>
+                  vm && updateDiskType.mutate({ name: vm.name, index: disk.index, type: value })
+                }
+              />
+            )
+          }
+        />
         <Table.Column dataIndex="dev" title="Dev" width={70} ellipsis />
         <Table.Column dataIndex="name" title="Path" ellipsis />
         <Table.Column
