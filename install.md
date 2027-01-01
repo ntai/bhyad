@@ -1,7 +1,6 @@
 # Installing bhyad on a fresh FreeBSD box
 
-Boiled-down, copy/paste-able path from a bare FreeBSD install to a running
-bhyad. Everything here is root. For anything not covered (Keycloak auth,
+Everything here is root. For anything not covered (Keycloak auth,
 reverse proxy/TLS, full config reference), see [README.md](README.md) —
 linked inline where relevant.
 
