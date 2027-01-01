@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { List } from "@refinedev/antd";
 import {
+  App as AntdApp,
   AutoComplete,
   Button,
   Collapse,
@@ -45,6 +46,7 @@ const BUS_COLORS: Record<string, string> = {
 };
 
 export function IsoLibrary() {
+  const { modal } = AntdApp.useApp();
   const { data: settings } = useSettings();
   const { addVmDir, removeVmDir } = useSettingsMutations();
   const [newVmDir, setNewVmDir] = useState("");
@@ -271,7 +273,7 @@ export function IsoLibrary() {
                               renameForm.setFieldsValue({ path: iso.path, new_name: iso.name });
                               setRenameModalOpen(true);
                             } else if (key === "delete") {
-                              Modal.confirm({
+                              modal.confirm({
                                 title: `Delete ${iso.name}?`,
                                 content: "This removes the file from disk — not just bhyad's listing.",
                                 okButtonProps: { danger: true },
