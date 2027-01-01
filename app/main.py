@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import keycloak_admin
 from .api.auth import CSRF_COOKIE
 from .api.auth import router as auth_router
+from .api.console import router as console_router
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
@@ -82,6 +83,7 @@ async def _csrf_protect(request: Request, call_next):
 app.include_router(auth_router)
 app.include_router(keycloak_oauth_router)
 app.include_router(vms_router)
+app.include_router(console_router)
 app.include_router(isos_router)
 app.include_router(presets_router)
 app.include_router(switches_router)

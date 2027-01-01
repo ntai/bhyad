@@ -1,8 +1,9 @@
+import { Link } from "react-router";
 import { CreateButton, EditButton, List, ShowButton, useTable } from "@refinedev/antd";
 import { useUpdate } from "@refinedev/core";
 import { Button, Popconfirm, Space, Switch, Table, Tag, Tooltip } from "antd";
 import {
-  DesktopOutlined,
+  DesktopOutlined, CodeOutlined,
   PlayCircleOutlined,
   PoweroffOutlined,
   ReloadOutlined,
@@ -133,6 +134,14 @@ export function VmList() {
                 disabled={!vm.vnc}
                 title="Open VNC"
               />
+              <Link to={`/vms/console/${vm.name}`}>
+                <Button
+                  size="small"
+                  icon={<CodeOutlined />}
+                  disabled={vm.status !== "running"}
+                  title="Console"
+                />
+              </Link>
               <Button
                 size="small"
                 icon={<PlayCircleOutlined />}

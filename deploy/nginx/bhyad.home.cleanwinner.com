@@ -40,6 +40,21 @@ server {
 	ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
 	ssl_prefer_server_ciphers off;
 
+	# The browser console is a WebSocket; it needs the upgrade headers and a
+	# read timeout long enough for an idle terminal.
+	location ~ ^/api/vms/[^/]+/console/ {
+		proxy_pass http://127.0.0.1:8000;
+		proxy_http_version 1.1;
+		proxy_set_header Upgrade           $http_upgrade;
+		proxy_set_header Connection        "upgrade";
+		proxy_set_header Host              $host;
+		proxy_set_header X-Real-IP         $remote_addr;
+		proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
+		proxy_read_timeout 1d;
+		proxy_send_timeout 1d;
+	}
+
 	location / {
 		proxy_pass http://127.0.0.1:8000;
 		proxy_set_header Host              $host;
