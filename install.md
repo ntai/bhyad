@@ -22,9 +22,13 @@ Confirm your CPU actually supports virtualization first if you're not sure
 (`cpuid` or `dmesg | grep -i VT-x` / `-i SVM`) — bhyve just fails to start
 anything if it doesn't.
 
-## 1. PostgreSQL — bhyad's only real dependency
+## 1. A database — PostgreSQL (suggested) or SQLite
 
-Every guest's config lives here; nothing else is optional.
+Every guest's config lives here; nothing else is optional. `app/db.py`
+supports either via a plain `database_url` string.
+
+**PostgreSQL** (suggested — what both of the project's own real
+deployments actually run):
 
 ```sh
 pkg install -y postgresql16-server postgresql16-client
@@ -35,6 +39,21 @@ service postgresql start
 psql -U postgres -c "CREATE ROLE bhyad WITH LOGIN PASSWORD '<pick one>';"
 psql -U postgres -c "CREATE DATABASE bhyad OWNER bhyad;"
 ```
+
+**SQLite** — not a hard dependency, just the less-trodden path: no extra
+package, no separate service, nothing to start. Fine for bhyad's actual
+usage pattern (one process, low write volume):
+
+```sh
+mkdir -p /var/db/bhyad
+```
+
+(that's it — `bhyad.yaml`'s `database.url` in step 4 points straight at
+a file here; SQLAlchemy creates it on first run.)
+
+(The port's rc.d script lists `postgresql` under `REQUIRE` purely for
+start-order-if-it's-installed — it doesn't force installing it, so
+SQLite needs nothing from that line.)
 
 ## 2. Build and install the bhyad port
 
@@ -94,6 +113,7 @@ Minimum for a `local`-auth, no-TLS-yet, single-box setup:
 ```yaml
 database:
   url: "postgresql+psycopg://bhyad:<the password from step 1>@localhost/bhyad"
+  # SQLite instead: url: "sqlite:////var/db/bhyad/bhyad.db"
 
 server:
   host: 0.0.0.0        # drop this line to stay 127.0.0.1-only behind a reverse proxy
