@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams, Link } from "react-router";
+import { useParams, useNavigate } from "react-router";
 import { useShow } from "@refinedev/core";
-import { Alert, Button, Card, Input, Space, Spin, Tabs } from "antd";
+import { Alert, Button, Card, Input, Space, Spin, Tabs, Typography } from "antd";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -129,11 +129,22 @@ function DisplayConsole({ name }: { name: string }) {
 
 export function VmConsole() {
   const { id: name = "" } = useParams();
+  const navigate = useNavigate();
   const { query } = useShow<VmDetail>({ resource: "vms", id: name });
   const vm = query.data?.data;
 
   return (
-    <Card title={`Console: ${name}`} extra={<Link to={`/vms/show/${name}`}>Back to VM</Link>}>
+    <Card
+      title={`Console: ${name}`}
+      extra={
+        // Pops history instead of pushing a new /vms/show/<name> entry --
+        // Console can be reached from either the VM list or Show (see
+        // their own Console links), and pushing here meant the browser's
+        // own back button, after this, landed back on Console instead of
+        // wherever the user actually came from.
+        <Typography.Link onClick={() => navigate(-1)}>Back to VM</Typography.Link>
+      }
+    >
       {!vm ? (
         <Spin />
       ) : vm.status !== "running" ? (
