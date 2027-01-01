@@ -1,13 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Create, useForm } from "@refinedev/antd";
 import { useGo, useList } from "@refinedev/core";
-import { AutoComplete, Button, Checkbox, Form, Input, Select, Space, TreeSelect, Typography } from "antd";
+import {
+  Alert,
+  AutoComplete,
+  Button,
+  Checkbox,
+  Form,
+  Input,
+  Select,
+  Space,
+  TreeSelect,
+  Typography,
+} from "antd";
 import { MinusCircleOutlined, PlusOutlined } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { useIsoFiles } from "../../providers/isos";
 import { useHostInfo } from "../../providers/host";
 import { useSettings } from "../../providers/settings";
 import { useSwitches } from "../../providers/switches";
+import { useDiskImportJobs, useDiskImportMutation } from "../../providers/disks";
 import { computeAvailableMemoryBytes, formatBytes, parseMemoryBytes } from "../../utils/format";
 import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
@@ -18,18 +30,35 @@ type VmCreate = components["schemas"]["VmCreate"];
 type VmSummary = components["schemas"]["VmSummary"];
 type DiskSpec = components["schemas"]["DiskSpec"];
 
+type DiskRowMode = "new" | "existing" | "import";
+
 export function VmCreatePage() {
   const go = useGo();
   const { formProps, saveButtonProps } = useForm<VmCreate>({ resource: "vms" });
-  // Which disk rows (by Form.List field key) attach an existing disk image
-  // instead of allocating a new one — tracked outside the form since it
-  // only changes which fields render, not a value that gets submitted.
-  const [existingDiskRows, setExistingDiskRows] = useState<Set<number>>(new Set());
+  // Which disk rows (by Form.List field key) create a new disk, attach an
+  // existing image as-is, or import+convert a VMDK/VDI/OVA — tracked
+  // outside the form since it only changes which fields render, not a
+  // value that gets submitted (an "import" row ends up submitting
+  // existing_path too, same as "existing", once its job finishes).
+  const [diskRowModes, setDiskRowModes] = useState<Record<number, DiskRowMode>>({});
+  // Draft source/destination for an in-progress "import" row — plain
+  // state rather than the main Form, since these fields never get
+  // submitted themselves (only the resulting existing_path does).
+  const [importDrafts, setImportDrafts] = useState<
+    Record<number, { sourcePath?: string; destinationPath?: string }>
+  >({});
+  const [importingJobIds, setImportingJobIds] = useState<Record<number, string>>({});
+  // Guards the "apply a finished import" step below against double-firing
+  // (e.g. React re-rendering before the queued mode switch lands) — same
+  // purpose as vms/edit.tsx's attachedImportJobIds.
+  const appliedImportJobIds = useRef(new Set<string>());
   const { data: isoFiles } = useIsoFiles();
   const { data: host } = useHostInfo();
   const { data: settings } = useSettings();
   const { data: switchList } = useSwitches();
   const { result: vmsResult } = useList<VmSummary>({ resource: "vms" });
+  const { data: importJobs } = useDiskImportJobs();
+  const importDisk = useDiskImportMutation();
 
   const vmDirs = settings?.vm_dirs ?? [];
   // settings.vm_dirs are vm-bhyve datastore specs (e.g. "zfs:zfssd1/vms"),
@@ -87,10 +116,16 @@ export function VmCreatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasPublicSwitch]);
 
+  // A disk still in "import" mode hasn't produced an existing_path yet
+  // (it only gets one once its job finishes and the row flips to
+  // "existing" — see the Form.List below) — submitting before then would
+  // send an incomplete DiskSpec.
+  const hasPendingImport = Object.values(diskRowModes).includes("import");
+
   return (
     <Create
       title="Create VM"
-      saveButtonProps={saveButtonProps}
+      saveButtonProps={{ ...saveButtonProps, disabled: hasPendingImport }}
       footerButtons={({ defaultButtons }) => (
         <>
           <Button onClick={() => go({ to: "/vms" })}>Cancel</Button>
@@ -150,25 +185,62 @@ export function VmCreatePage() {
               VM directory: <Typography.Text code>{vmConfigDir}</Typography.Text>
             </Typography.Paragraph>
           )}
+          {hasPendingImport && (
+            <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>
+              Importing converts a VMDK, VDI, or OVA (e.g. from ESXi or VirtualBox) to the raw
+              format bhyve needs. Migrating a Linux guest this way still needs fixing up on boot
+              (device names change) — attach a rescue ISO with &quot;Boot from this ISO
+              first&quot; under Attach ISO once the VM exists. Windows guests aren&apos;t
+              supported. An OVA with more than one disk isn&apos;t supported either.
+            </Typography.Paragraph>
+          )}
           <Form.List name="disks" initialValue={[{ size: "20G" }]}>
             {(fields, { add, remove }) => (
               <>
                 {fields.map((field) => {
-                  const isExisting = existingDiskRows.has(field.key);
-                  const toggleExisting = () => {
-                    setExistingDiskRows((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(field.key)) next.delete(field.key);
-                      else next.add(field.key);
-                      return next;
-                    });
+                  const mode = diskRowModes[field.key] ?? "new";
+                  const setMode = (next: DiskRowMode) => {
+                    setDiskRowModes((prev) => ({ ...prev, [field.key]: next }));
                     formProps.form?.setFieldValue(["disks", field.name, "existing_path"], undefined);
                     formProps.form?.setFieldValue(["disks", field.name, "size"], "20G");
                     formProps.form?.setFieldValue(["disks", field.name, "diskPath"], undefined);
+                    setImportDrafts((prev) => ({ ...prev, [field.key]: {} }));
+                    setImportingJobIds((prev) => {
+                      const { [field.key]: _removed, ...rest } = prev;
+                      return rest;
+                    });
                   };
+
+                  const importingJobId = importingJobIds[field.key];
+                  const importingJob = importJobs?.find((j) => j.id === importingJobId);
+                  // A completed import's result lands here the same way a
+                  // directly-picked "existing disk" would — the job is done
+                  // its job once existing_path is set, so just flip the row
+                  // over to that mode rather than rendering a separate
+                  // "done" state. See the analogous effect in vms/edit.tsx.
+                  if (mode === "import" && importingJob?.status === "done" && !appliedImportJobIds.current.has(importingJob.id)) {
+                    appliedImportJobIds.current.add(importingJob.id);
+                    formProps.form?.setFieldValue(
+                      ["disks", field.name, "existing_path"],
+                      importingJob.destination_path,
+                    );
+                    queueMicrotask(() => {
+                      setDiskRowModes((prev) => ({ ...prev, [field.key]: "existing" }));
+                      setImportingJobIds((prev) => {
+                        const { [field.key]: _removed, ...rest } = prev;
+                        return rest;
+                      });
+                    });
+                  }
+
+                  const draft = importDrafts[field.key] ?? {};
+                  const importBusy =
+                    importingJob != null &&
+                    ["pending", "extracting", "converting"].includes(importingJob.status);
+
                   return (
-                    <Space key={field.key} align="baseline" style={{ display: "flex", marginBottom: 8 }}>
-                      {isExisting ? (
+                    <Space key={field.key} align="start" style={{ display: "flex", marginBottom: 8 }}>
+                      {mode === "existing" && (
                         <Form.Item
                           name={[field.name, "existing_path"]}
                           rules={[{ required: true, message: "pick an existing disk image" }]}
@@ -181,7 +253,8 @@ export function VmCreatePage() {
                             style={{ width: 420 }}
                           />
                         </Form.Item>
-                      ) : (
+                      )}
+                      {mode === "new" && (
                         <>
                           <Form.Item
                             name={[field.name, "size"]}
@@ -202,9 +275,72 @@ export function VmCreatePage() {
                           </Form.Item>
                         </>
                       )}
-                      <Button type="link" size="small" onClick={toggleExisting}>
-                        {isExisting ? "Create new instead" : "Use existing disk"}
-                      </Button>
+                      {mode === "import" && (
+                        <Space direction="vertical" style={{ width: 420 }}>
+                          {importBusy ? (
+                            <Space>
+                              <Button loading>
+                                {importingJob.status === "extracting"
+                                  ? "Extracting from OVA…"
+                                  : importingJob.status === "converting"
+                                    ? "Converting to raw…"
+                                    : "Importing…"}
+                              </Button>
+                            </Space>
+                          ) : (
+                            <>
+                              {importingJob?.status === "error" && (
+                                <Alert type="error" showIcon message="Import failed" description={importingJob.error} />
+                              )}
+                              <DirectoryPicker
+                                pickFiles
+                                placeholder="Pick a .vmdk, .vdi, or .ova file"
+                                value={draft.sourcePath}
+                                onChange={(value) =>
+                                  setImportDrafts((prev) => ({ ...prev, [field.key]: { ...prev[field.key], sourcePath: value } }))
+                                }
+                              />
+                              <DirectoryPicker
+                                saveFile
+                                placeholder="Converted raw disk — where to save it"
+                                defaultPath={vmDir}
+                                value={draft.destinationPath}
+                                onChange={(value) =>
+                                  setImportDrafts((prev) => ({
+                                    ...prev,
+                                    [field.key]: { ...prev[field.key], destinationPath: value },
+                                  }))
+                                }
+                              />
+                              <Button
+                                size="small"
+                                disabled={!draft.sourcePath || !draft.destinationPath}
+                                onClick={() => {
+                                  if (!draft.sourcePath || !draft.destinationPath) return;
+                                  const { dir, base } = splitPath(draft.destinationPath);
+                                  importDisk.mutate(
+                                    { source_path: draft.sourcePath, destination_directory: dir, filename: base },
+                                    { onSuccess: (job) => setImportingJobIds((prev) => ({ ...prev, [field.key]: job.id })) },
+                                  );
+                                }}
+                              >
+                                Import
+                              </Button>
+                            </>
+                          )}
+                        </Space>
+                      )}
+                      <Select
+                        size="small"
+                        value={mode}
+                        style={{ width: 150 }}
+                        onChange={setMode}
+                        options={[
+                          { value: "new", label: "New disk" },
+                          { value: "existing", label: "Existing disk" },
+                          { value: "import", label: "Import image" },
+                        ]}
+                      />
                       {fields.length > 1 && (
                         <MinusCircleOutlined onClick={() => remove(field.name)} />
                       )}
