@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.vmbhyve import actions, zfs
+from app.vmbhyve import guest as guest_module
 
 from .conftest import insert_guest
 
@@ -67,7 +68,7 @@ def fake(tmp_path, monkeypatch):
 def guest(fake, db_session, tmp_path, monkeypatch):
     zfs.create_guest_dir(tmp_path.resolve(), "web")
     insert_guest(db_session, "web", datastore_path=tmp_path.resolve())
-    monkeypatch.setattr(actions, "_is_running", lambda name: False)
+    monkeypatch.setattr(guest_module, "_is_running", lambda name: False)
     monkeypatch.setattr(actions, "_ensure_stopped", lambda name, guest_dir: None)
     return tmp_path.resolve() / "web"
 
@@ -126,7 +127,7 @@ def test_rollback_drops_restored_runtime_files(guest, db_session):
 
 
 def test_rollback_refused_while_running(guest, db_session, monkeypatch):
-    monkeypatch.setattr(actions, "_is_running", lambda name: True)
+    monkeypatch.setattr(guest_module, "_is_running", lambda name: True)
     with pytest.raises(actions.VmActionError, match="running"):
         actions.rollback_snapshot(db_session, "web", "s1")
 

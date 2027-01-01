@@ -17,7 +17,7 @@ from ..db import get_session_factory
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
 from . import bhyve, cloud_init, netconf, zfs
-from .guest import GuestStatus, _is_running, guest_process_state, is_valid_name, load_guest, to_config_dict
+from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest, to_config_dict
 
 _PIDFILE = "bhyad.pid"
 _TAPFILE = "bhyad.taps"
@@ -1234,7 +1234,8 @@ def rollback_snapshot(session: Session, name: str, snapshot: str, *, destroy_new
     """Restores the guest's files only. Its config in the database (cpu,
     memory, disk list, ...) is not part of the snapshot and stays as is."""
     guest_dir, dataset = _snapshot_target(session, "rollback", name)
-    if _is_running(name):
+    guest = load_guest(session, name)
+    if guest is not None and guest.status == GuestStatus.RUNNING:
         raise VmActionError("rollback", name, "guest is running — stop it first")
     # Tear down the last run's taps now, while the tap list is still current.
     _ensure_stopped(name, guest_dir)

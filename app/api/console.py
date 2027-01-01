@@ -28,23 +28,20 @@ _UNAVAILABLE = 4409
 
 
 def _authorized(websocket: WebSocket) -> bool:
-    """Same tokens as the HTTP API. A browser sends the session cookie on a
-    WebSocket from any site and CORS doesn't apply, so a cookie-authenticated
-    connection must also come from our own origin."""
+    """Same tokens as the HTTP API, via the same public auth.get_current_user
+    used everywhere else -- it duck-types fine against a WebSocket since
+    both it and Request are Starlette HTTPConnection subclasses sharing the
+    same .headers/.cookies. A browser sends the session cookie on a
+    WebSocket from any site and CORS doesn't apply, so a cookie-
+    authenticated connection must also come from our own origin."""
     header = websocket.headers.get("authorization")
     scheme, _, token = (header or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
-        token = websocket.cookies.get(auth.SESSION_COOKIE)
         origin = websocket.headers.get("origin", "")
         if urlsplit(origin).netloc != websocket.headers.get("host") and origin not in get_settings().cors_origins:
             return False
-    if not token:
-        return False
     try:
-        if auth._settings.auth_backend == "local":
-            user = auth._get_current_user_local(token)
-        else:
-            user = auth._get_current_user_keycloak(token)
+        user = auth.get_current_user(websocket)  # type: ignore[arg-type]
         auth.require_operator(user)
     except HTTPException:
         return False
