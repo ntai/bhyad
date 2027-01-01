@@ -1,12 +1,14 @@
 import { EditButton, ListButton, RefreshButton, Show, TextField } from "@refinedev/antd";
 import { useShow } from "@refinedev/core";
+import { Link } from "react-router";
 import { Button, Descriptions, Popconfirm, Space, Table, Tag, Typography } from "antd";
-import { PlayCircleOutlined, PoweroffOutlined, ReloadOutlined, StopOutlined } from "@ant-design/icons";
+import { CodeOutlined, PlayCircleOutlined, PoweroffOutlined, ReloadOutlined, StopOutlined } from "@ant-design/icons";
 import type { components } from "../../types/openapi";
 import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 import { useVmAction } from "../../providers/actions";
 import { LocateIpButton } from "../../components/locate-ip-button";
+import { Snapshots } from "../../components/snapshots";
 import { VM_POLL_INTERVAL_MS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
@@ -50,6 +52,13 @@ export function VmShow() {
                   Start
                 </Button>
               </Popconfirm>
+            )}
+            {vm?.status === "running" && (
+              <Link to={`/vms/console/${vm.name}`}>
+                <Button size="small" type="primary" icon={<CodeOutlined />}>
+                  Console
+                </Button>
+              </Link>
             )}
             {vm?.status === "running" && (
               <Popconfirm title={`Stop ${vm.name}?`} onConfirm={() => stop.mutate(vm.name)}>
@@ -157,6 +166,11 @@ export function VmShow() {
           }
         />
       </Table>
+
+      <Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
+        Snapshots
+      </Title>
+      {vm && <Snapshots vmName={vm.name} running={vm.status === "running"} />}
 
       <Title level={5} style={{ marginTop: 24 }}>
         Guest config

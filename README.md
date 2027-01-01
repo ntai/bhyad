@@ -129,6 +129,28 @@ that client has an **audience mapper** configured (built-in protocol mapper
 type `oidc-audience-mapper`, "Included Client Audience" = your client ID).
 Without it, every request will 401 with an audience mismatch.
 
+## Snapshots
+
+A VM can be snapshotted when its directory is its own ZFS dataset. New VMs
+get one automatically when the datastore is a dataset, and VMs created by
+`vm-bhyve` on a `zfs:` datastore already have one. A VM that is a plain
+directory keeps working, without snapshots.
+
+- A snapshot of a running VM is only crash-consistent.
+- Rollback needs the VM stopped. It restores files, not the VM's settings in
+  the database. Rolling back past newer snapshots deletes them.
+- Disks outside the VM's dataset aren't included.
+- A VM with snapshots can't be deleted until they are deleted.
+
+## Console
+
+The VM page's **Console** button opens the graphical display and the first
+serial port in the browser. The guest must be set up to use `com1` (for
+example `console=ttyS0` on Linux) to show anything on the serial tab. Only one
+viewer at a time can hold the serial port; close any `cu -l /dev/nmdm-...`
+session first. Behind a reverse proxy, WebSocket upgrades must be passed
+through (see `deploy/nginx/`).
+
 ## Migrating from vm-bhyve
 
 Everything described here is a one-way or best-effort transition step, not

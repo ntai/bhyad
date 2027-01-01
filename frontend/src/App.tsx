@@ -20,6 +20,7 @@ import {
 import "@refinedev/antd/dist/reset.css";
 
 import { App as AntdApp } from "antd";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, Outlet } from "react-router";
 import routerProvider, {
   NavigateToResource,
@@ -40,6 +41,11 @@ import { dataProvider } from "./providers/data";
 import { authProvider } from "./providers/auth";
 import { i18nProvider } from "./providers/i18n";
 import { AUTH_BACKEND } from "./providers/constants";
+
+// Loaded on demand: the terminal and VNC libraries are only needed here.
+const VmConsole = lazy(() =>
+  import("./pages/vms/console").then((m) => ({ default: m.VmConsole })),
+);
 
 // The Users page manages Keycloak accounts via its Admin API — meaningless
 // (and would just 503) under the local/PAM backend, so it's hidden there
@@ -128,6 +134,14 @@ function App() {
                       <Route path="create" element={<VmCreatePage />} />
                       <Route path="edit/:id" element={<VmEditPage />} />
                       <Route path="show/:id" element={<VmShow />} />
+                      <Route
+                        path="console/:id"
+                        element={
+                          <Suspense fallback={null}>
+                            <VmConsole />
+                          </Suspense>
+                        }
+                      />
                     </Route>
                     <Route path="/templates" element={<PresetsPage />} />
                     <Route path="/storage" element={<IsoLibrary />} />

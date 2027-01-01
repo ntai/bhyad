@@ -19,6 +19,9 @@ from ..schemas import (
     DiskTypeUpdate,
     LocateIpResult,
     NetworkCreate,
+    SnapshotCreate,
+    SnapshotList,
+    SnapshotOut,
     VmCreate,
     VmDetail,
     VmSummary,
@@ -485,3 +488,69 @@ def restart_vm(
     guest = load_guest(session, name)
     assert guest is not None
     return _detail(session, guest)
+
+
+def _snapshot_list(session: Session, name: str) -> SnapshotList:
+    try:
+        supported, snapshots, uncovered = actions.snapshot_info(session, name)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SnapshotList(
+        supported=supported,
+        snapshots=[SnapshotOut(name=s.name, created=s.created, used_bytes=s.used_bytes) for s in snapshots],
+        uncovered_disks=uncovered,
+    )
+
+
+@router.get("/{name}/snapshots", response_model=SnapshotList)
+def get_snapshots(
+    name: str, user: User = Depends(require_viewer), session: Session = Depends(get_session)
+) -> SnapshotList:
+    _require_guest(session, name)
+    return _snapshot_list(session, name)
+
+
+@router.post("/{name}/snapshots", status_code=201, response_model=SnapshotList)
+def create_snapshot(
+    name: str,
+    payload: SnapshotCreate,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> SnapshotList:
+    _require_guest(session, name)
+    try:
+        actions.create_snapshot(session, name, payload.name)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _snapshot_list(session, name)
+
+
+@router.post("/{name}/snapshots/{snapshot}/rollback", response_model=SnapshotList)
+def rollback_snapshot(
+    name: str,
+    snapshot: str,
+    destroy_newer: bool = False,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> SnapshotList:
+    _require_guest(session, name)
+    try:
+        actions.rollback_snapshot(session, name, snapshot, destroy_newer=destroy_newer)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _snapshot_list(session, name)
+
+
+@router.delete("/{name}/snapshots/{snapshot}", response_model=SnapshotList)
+def delete_snapshot(
+    name: str,
+    snapshot: str,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> SnapshotList:
+    _require_guest(session, name)
+    try:
+        actions.delete_snapshot(session, name, snapshot)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _snapshot_list(session, name)

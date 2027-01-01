@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 from ..db import get_session_factory
 from ..models import GuestDisk, GuestNetwork, GuestRecord
 from ..storage import guests as storage_guests
-from . import bhyve, cloud_init, netconf
-from .guest import GuestStatus, guest_process_state, is_valid_name, load_guest, to_config_dict
+from . import bhyve, cloud_init, netconf, zfs
+from .guest import GuestStatus, _is_running, guest_process_state, is_valid_name, load_guest, to_config_dict
 
 _PIDFILE = "bhyad.pid"
 _TAPFILE = "bhyad.taps"
@@ -102,6 +102,17 @@ def _allocate_disk_file(
     return disk_path, "virtio-blk", disk_dev, disk_name
 
 
+def _discard_new_guest_dir(guest_dir: Path) -> None:
+    """Undo a create/deploy that failed partway."""
+    dataset = zfs.dataset_for(guest_dir)
+    shutil.rmtree(guest_dir, ignore_errors=True)
+    if dataset is not None:
+        try:
+            zfs.remove_guest_dir(guest_dir)
+        except zfs.ZfsError:
+            pass  # leave the empty dataset rather than hide the original error
+
+
 def create_guest(
     session: Session,
     datastore_path: Path,
@@ -156,7 +167,10 @@ def create_guest(
         except netconf.NetworkError as exc:
             raise VmActionError("create", name, str(exc)) from exc
 
-    guest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        zfs.create_guest_dir(datastore_path, name)
+    except zfs.ZfsError as exc:
+        raise VmActionError("create", name, str(exc)) from exc
     try:
         disk_rows: list[GuestDisk] = []
         index = 0
@@ -212,7 +226,7 @@ def create_guest(
         # case where it's holding a file the user deliberately put there
         # before creating this guest.
         if not guest_dir_preexisted:
-            shutil.rmtree(guest_dir, ignore_errors=True)
+            _discard_new_guest_dir(guest_dir)
         raise
 
 
@@ -273,7 +287,10 @@ def deploy_preset_guest(
         except netconf.NetworkError as exc:
             raise VmActionError("deploy", name, str(exc)) from exc
 
-    guest_dir.mkdir(parents=True)
+    try:
+        zfs.create_guest_dir(datastore_path, name)
+    except zfs.ZfsError as exc:
+        raise VmActionError("deploy", name, str(exc)) from exc
     try:
         disk_path = guest_dir / "disk0.img"
         shutil.copyfile(base_image_path, disk_path)
@@ -328,7 +345,7 @@ def deploy_preset_guest(
         )
         storage_guests.insert_guest(session, guest, disk_rows, network_rows)
     except Exception:
-        shutil.rmtree(guest_dir, ignore_errors=True)
+        _discard_new_guest_dir(guest_dir)
         raise
 
 
@@ -715,6 +732,12 @@ def destroy_guest(
     except VmActionError as exc:
         raise VmActionError("destroy", name, "guest is running — stop it first") from exc
 
+    try:
+        zfs.require_removable(guest_dir)
+    except zfs.ZfsError as exc:
+        raise VmActionError("destroy", name, str(exc)) from exc
+    own_dataset = zfs.dataset_for(guest_dir) is not None
+
     for disk in storage_guests.list_disks(session, name):
         if disk.type != "ahci-cd" and disk.name:
             disk_path = Path(bhyve._disk_path(guest_dir, disk.name, disk.dev))
@@ -722,10 +745,26 @@ def destroy_guest(
                 if disk.disk_index in delete_disk_indexes:
                     disk_path.unlink(missing_ok=True)
                 elif disk_path.is_relative_to(guest_dir):
-                    shutil.move(str(disk_path), str(datastore_path / f"{name}-disk{disk.disk_index}.img"))
+                    kept = datastore_path / f"{name}-disk{disk.disk_index}.img"
+                    if own_dataset:
+                        _copy_out(name, disk_path, kept)
+                    else:
+                        shutil.move(str(disk_path), str(kept))
 
     storage_guests.delete_guest(session, name)
-    shutil.rmtree(guest_dir)
+    try:
+        zfs.remove_guest_dir(guest_dir)
+    except zfs.ZfsError as exc:
+        raise VmActionError("destroy", name, f"guest removed, but its dataset was left: {exc}") from exc
+
+
+def _copy_out(name: str, source: Path, destination: Path) -> None:
+    """Move a disk image to another dataset. cp rather than shutil.move,
+    which would write out every hole of a sparse image."""
+    result = subprocess.run(["cp", "-p", str(source), str(destination)], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise VmActionError("destroy", name, f"failed to keep {source.name}: {result.stderr.strip()}")
+    source.unlink()
 
 
 def add_network(session: Session, name: str, *, switch: str | None) -> str:
@@ -1136,3 +1175,75 @@ def restart_guest(session: Session, name: str, *, wait_for_vnc: bool = False) ->
         time.sleep(_RESTART_POLL_SECONDS)
 
     start_guest(session, name, wait_for_vnc=wait_for_vnc)
+
+
+def _snapshot_target(session: Session, action: str, name: str) -> tuple[Path, str]:
+    """(guest_dir, dataset) for a guest that can be snapshotted."""
+    if not is_valid_name(name):
+        raise VmActionError(action, name, "invalid guest name")
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError(action, name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
+    dataset = zfs.dataset_for(guest_dir)
+    if dataset is None:
+        raise VmActionError(action, name, f"{guest_dir} is not its own ZFS dataset")
+    return guest_dir, dataset
+
+
+def snapshot_info(session: Session, name: str) -> tuple[bool, list[zfs.Snapshot], list[str]]:
+    """(supported, snapshots, disks a snapshot does not cover)."""
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError("snapshot", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
+    dataset = zfs.dataset_for(guest_dir)
+    if dataset is None:
+        return False, [], []
+    uncovered = []
+    for disk in storage_guests.list_disks(session, name):
+        if disk.type == "ahci-cd" or disk.dev in ("", "file"):
+            continue
+        inside = Path(disk.name).is_relative_to(guest_dir)
+        if not inside and not disk.name.startswith(f"/dev/zvol/{dataset}/"):
+            uncovered.append(disk.name)
+    try:
+        return True, zfs.list_snapshots(dataset), uncovered
+    except zfs.ZfsError as exc:
+        raise VmActionError("snapshot", name, str(exc)) from exc
+
+
+def create_snapshot(session: Session, name: str, snapshot: str) -> None:
+    """Allowed while running; the result is then only crash-consistent."""
+    _, dataset = _snapshot_target(session, "snapshot", name)
+    try:
+        zfs.create_snapshot(dataset, snapshot)
+    except zfs.ZfsError as exc:
+        raise VmActionError("snapshot", name, str(exc)) from exc
+
+
+def delete_snapshot(session: Session, name: str, snapshot: str) -> None:
+    _, dataset = _snapshot_target(session, "delete-snapshot", name)
+    try:
+        zfs.destroy_snapshot(dataset, snapshot)
+    except zfs.ZfsError as exc:
+        raise VmActionError("delete-snapshot", name, str(exc)) from exc
+
+
+def rollback_snapshot(session: Session, name: str, snapshot: str, *, destroy_newer: bool = False) -> None:
+    """Restores the guest's files only. Its config in the database (cpu,
+    memory, disk list, ...) is not part of the snapshot and stays as is."""
+    guest_dir, dataset = _snapshot_target(session, "rollback", name)
+    if _is_running(name):
+        raise VmActionError("rollback", name, "guest is running — stop it first")
+    # Tear down the last run's taps now, while the tap list is still current.
+    _ensure_stopped(name, guest_dir)
+    try:
+        zfs.rollback(dataset, snapshot, destroy_newer=destroy_newer)
+    except zfs.ZfsError as exc:
+        raise VmActionError("rollback", name, str(exc)) from exc
+    finally:
+        # A snapshot of a running guest brings back its pid/tap files. Those
+        # tap names may belong to another guest by now, so never act on them.
+        for filename in (_PIDFILE, _TAPFILE, _RUN_LOCK, _CONSOLE):
+            _unlink(guest_dir / filename)

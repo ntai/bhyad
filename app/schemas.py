@@ -551,3 +551,20 @@ class UserMeOut(BaseModel):
     subject: str
     username: str | None
     roles: list[str]
+
+
+class SnapshotOut(BaseModel):
+    name: str
+    created: int
+    used_bytes: int
+
+
+class SnapshotList(BaseModel):
+    supported: bool
+    snapshots: list[SnapshotOut]
+    # Disks living outside the guest's dataset, which no snapshot includes.
+    uncovered_disks: list[str]
+
+
+class SnapshotCreate(BaseModel):
+    name: str
