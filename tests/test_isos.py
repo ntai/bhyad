@@ -97,6 +97,65 @@ def test_list_isos_finds_iso_files_only(tmp_path):
     assert found[0].directory == str(tmp_path)
 
 
+def test_delete_iso_removes_the_file(tmp_path):
+    iso_path = tmp_path / "ubuntu.iso"
+    iso_path.write_bytes(b"x")
+
+    isos.delete_iso([str(tmp_path)], str(iso_path))
+
+    assert not iso_path.exists()
+
+
+def test_delete_iso_rejects_path_outside_configured_directories(tmp_path):
+    iso_path = tmp_path / "ubuntu.iso"
+    iso_path.write_bytes(b"x")
+
+    with pytest.raises(isos.IsoError, match="not inside a configured ISO directory"):
+        isos.delete_iso(["/some/other/dir"], str(iso_path))
+    assert iso_path.exists()
+
+
+def test_delete_iso_rejects_non_iso_file(tmp_path):
+    (tmp_path / "isos.py").write_text("sneaky")
+    with pytest.raises(isos.IsoError, match="not an ISO file"):
+        isos.delete_iso([str(tmp_path)], str(tmp_path / "isos.py"))
+
+
+def test_rename_iso_renames_in_place(tmp_path):
+    iso_path = tmp_path / "old.iso"
+    iso_path.write_bytes(b"x" * 10)
+
+    renamed = isos.rename_iso([str(tmp_path)], str(iso_path), "new.iso")
+
+    assert not iso_path.exists()
+    assert (tmp_path / "new.iso").exists()
+    assert renamed.name == "new.iso"
+    assert renamed.path == str(tmp_path / "new.iso")
+    assert renamed.size == 10
+
+
+def test_rename_iso_rejects_path_separator_in_new_name(tmp_path):
+    iso_path = tmp_path / "old.iso"
+    iso_path.write_bytes(b"x")
+    with pytest.raises(isos.IsoError, match="invalid filename"):
+        isos.rename_iso([str(tmp_path)], str(iso_path), "sub/new.iso")
+
+
+def test_rename_iso_rejects_non_iso_new_name(tmp_path):
+    iso_path = tmp_path / "old.iso"
+    iso_path.write_bytes(b"x")
+    with pytest.raises(isos.IsoError, match=r"\.iso"):
+        isos.rename_iso([str(tmp_path)], str(iso_path), "new.txt")
+
+
+def test_rename_iso_rejects_existing_target(tmp_path):
+    iso_path = tmp_path / "old.iso"
+    iso_path.write_bytes(b"x")
+    (tmp_path / "new.iso").write_bytes(b"y")
+    with pytest.raises(isos.IsoError, match="already exists"):
+        isos.rename_iso([str(tmp_path)], str(iso_path), "new.iso")
+
+
 def test_create_download_job_rejects_unknown_directory(session):
     with pytest.raises(isos.IsoError, match="not a configured"):
         isos.create_download_job(session, url="https://example.com/x.iso", directory="/nope", filename="x.iso")
@@ -197,6 +256,82 @@ def test_api_add_and_list_directories_and_isos(tmp_path):
     assert resp.json() == [
         {"name": "freebsd.iso", "directory": str(tmp_path), "path": str(tmp_path / "freebsd.iso"), "size": 10}
     ]
+
+
+def test_api_delete_iso(tmp_path):
+    (tmp_path / "freebsd.iso").write_bytes(b"x")
+    token = make_token(["vm-operator"])
+    client.post(
+        "/api/isos/directories", json={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+
+    resp = client.request(
+        "DELETE",
+        "/api/isos",
+        json={"path": str(tmp_path / "freebsd.iso")},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 204
+    assert not (tmp_path / "freebsd.iso").exists()
+
+
+def test_api_delete_iso_requires_operator_role(tmp_path):
+    (tmp_path / "freebsd.iso").write_bytes(b"x")
+    token = make_token(["vm-viewer"])
+    resp = client.request(
+        "DELETE",
+        "/api/isos",
+        json={"path": str(tmp_path / "freebsd.iso")},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_api_delete_iso_outside_configured_directory_is_409(tmp_path):
+    (tmp_path / "freebsd.iso").write_bytes(b"x")
+    token = make_token(["vm-operator"])
+    resp = client.request(
+        "DELETE",
+        "/api/isos",
+        json={"path": str(tmp_path / "freebsd.iso")},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 409
+    assert (tmp_path / "freebsd.iso").exists()
+
+
+def test_api_rename_iso(tmp_path):
+    (tmp_path / "old.iso").write_bytes(b"x" * 5)
+    token = make_token(["vm-operator"])
+    client.post(
+        "/api/isos/directories", json={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+
+    resp = client.patch(
+        "/api/isos",
+        json={"path": str(tmp_path / "old.iso"), "new_name": "new.iso"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "name": "new.iso",
+        "directory": str(tmp_path),
+        "path": str(tmp_path / "new.iso"),
+        "size": 5,
+    }
+    assert (tmp_path / "new.iso").exists()
+    assert not (tmp_path / "old.iso").exists()
+
+
+def test_api_rename_iso_requires_operator_role(tmp_path):
+    (tmp_path / "old.iso").write_bytes(b"x")
+    token = make_token(["vm-viewer"])
+    resp = client.patch(
+        "/api/isos",
+        json={"path": str(tmp_path / "old.iso"), "new_name": "new.iso"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
 
 
 def test_api_download_job_lifecycle(tmp_path, monkeypatch):

@@ -9,10 +9,12 @@ from ..auth import User, require_operator, require_viewer
 from ..config import get_settings
 from ..db import get_session, get_session_factory
 from ..schemas import (
+    IsoDeleteRequest,
     IsoDirectoryRequest,
     IsoDownloadJobOut,
     IsoDownloadRequest,
     IsoFileOut,
+    IsoRenameRequest,
     PxeIsoOut,
 )
 from ..storage import isos
@@ -60,6 +62,33 @@ def get_isos(
 ) -> list[IsoFileOut]:
     directories = isos.list_iso_directories(session)
     return [IsoFileOut(**vars(iso)) for iso in isos.list_isos(directories)]
+
+
+@router.delete("", status_code=204)
+def delete_iso(
+    payload: IsoDeleteRequest,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> None:
+    directories = isos.list_iso_directories(session)
+    try:
+        isos.delete_iso(directories, payload.path)
+    except isos.IsoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.patch("", response_model=IsoFileOut)
+def rename_iso(
+    payload: IsoRenameRequest,
+    user: User = Depends(require_operator),
+    session: Session = Depends(get_session),
+) -> IsoFileOut:
+    directories = isos.list_iso_directories(session)
+    try:
+        iso = isos.rename_iso(directories, payload.path, payload.new_name)
+    except isos.IsoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return IsoFileOut(**vars(iso))
 
 
 @router.post("/upload", response_model=IsoFileOut, status_code=201)

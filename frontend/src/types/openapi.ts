@@ -487,10 +487,12 @@ export interface paths {
         get: operations["get_isos_api_isos_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Iso */
+        delete: operations["delete_iso_api_isos_delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Rename Iso */
+        patch: operations["rename_iso_api_isos_patch"];
         trace?: never;
     };
     "/api/isos/upload": {
@@ -1323,6 +1325,11 @@ export interface components {
             /** Network Interfaces */
             network_interfaces: components["schemas"]["NetworkInterfaceHardwareOut"][];
         };
+        /** IsoDeleteRequest */
+        IsoDeleteRequest: {
+            /** Path */
+            path: string;
+        };
         /** IsoDirectoryRequest */
         IsoDirectoryRequest: {
             /** Path */
@@ -1366,6 +1373,13 @@ export interface components {
             path: string;
             /** Size */
             size: number;
+        };
+        /** IsoRenameRequest */
+        IsoRenameRequest: {
+            /** Path */
+            path: string;
+            /** New Name */
+            new_name: string;
         };
         /** LocateIpResult */
         LocateIpResult: {
@@ -2664,6 +2678,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IsoFileOut"][];
+                };
+            };
+        };
+    };
+    delete_iso_api_isos_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IsoDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_iso_api_isos_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IsoRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IsoFileOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

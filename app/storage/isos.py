@@ -66,6 +66,46 @@ def list_isos(directories: list[str]) -> list[IsoFile]:
     return isos
 
 
+def _resolve_iso_path(directories: list[str], path: str) -> Path:
+    """path comes from the file list the frontend already has (an
+    IsoFileOut.path), but it's still user-supplied on the way back in —
+    re-check it's actually a .iso file directly inside one of the
+    configured directories (not some arbitrary host path) before
+    deleting or renaming it."""
+    target = Path(path)
+    if str(target.parent) not in directories:
+        raise IsoError(f"{path!r} is not inside a configured ISO directory")
+    if not target.is_file() or target.suffix.lower() != ".iso":
+        raise IsoError(f"{path!r} is not an ISO file")
+    return target
+
+
+def delete_iso(directories: list[str], path: str) -> None:
+    """No check for whether some guest's cdrom still points at this path
+    — same as detach_disk's own delete_file option, deleting a file any
+    other reference to it is the caller's responsibility, not something
+    re-derived here from every guest's config on every delete."""
+    target = _resolve_iso_path(directories, path)
+    target.unlink()
+
+
+def rename_iso(directories: list[str], path: str, new_name: str) -> IsoFile:
+    if "/" in new_name or new_name in (".", ".."):
+        raise IsoError("invalid filename")
+    if not new_name.lower().endswith(".iso"):
+        raise IsoError("new name must end with .iso")
+
+    target = _resolve_iso_path(directories, path)
+    new_path = target.parent / new_name
+    if new_path.exists():
+        raise IsoError(f"{new_name!r} already exists in {str(target.parent)!r}")
+
+    target.rename(new_path)
+    return IsoFile(
+        name=new_path.name, directory=str(target.parent), path=str(new_path), size=new_path.stat().st_size
+    )
+
+
 @dataclass(frozen=True)
 class DownloadJobView:
     """Same attribute names the old dedicated IsoDownloadJob ORM model

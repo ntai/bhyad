@@ -156,5 +156,18 @@ export function useIsoMutations() {
     onError,
   });
 
-  return { addDirectory, removeDirectory, upload, startDownload };
+  const deleteIso = useMutation({
+    mutationFn: async (path: string) => unwrap(await apiClient.DELETE("/api/isos", { body: { path } })),
+    onSuccess: invalidateIsos,
+    onError,
+  });
+
+  const renameIso = useMutation({
+    mutationFn: async (payload: { path: string; new_name: string }) =>
+      unwrap(await apiClient.PATCH("/api/isos", { body: payload })),
+    onSuccess: invalidateIsos,
+    onError,
+  });
+
+  return { addDirectory, removeDirectory, upload, startDownload, deleteIso, renameIso };
 }

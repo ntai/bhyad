@@ -194,6 +194,15 @@ class IsoDownloadRequest(BaseModel):
     filename: str
 
 
+class IsoDeleteRequest(BaseModel):
+    path: str
+
+
+class IsoRenameRequest(BaseModel):
+    path: str
+    new_name: str
+
+
 class IsoDownloadJobOut(BaseModel):
     id: str
     url: str

@@ -4,6 +4,7 @@ import {
   AutoComplete,
   Button,
   Collapse,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -19,6 +20,7 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   ImportOutlined,
+  MoreOutlined,
   PlusOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
@@ -71,7 +73,7 @@ export function IsoLibrary() {
   const hasActiveJob = (jobs?: { status: string }[]) =>
     jobs?.some((j) => j.status === "pending" || j.status === "downloading") ?? false;
   const { data: jobs } = useDownloadJobs();
-  const { addDirectory, removeDirectory, upload, startDownload } = useIsoMutations();
+  const { addDirectory, removeDirectory, upload, startDownload, deleteIso, renameIso } = useIsoMutations();
   const { data: pxeIsos } = usePxeIsos();
   const { data: importJobs } = useDiskImportJobs();
   const importDisk = useDiskImportMutation();
@@ -95,6 +97,8 @@ export function IsoLibrary() {
     destination_directory: string;
     filename?: string;
   }>();
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameForm] = Form.useForm<{ path: string; new_name: string }>();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -252,6 +256,36 @@ export function IsoLibrary() {
                   <Table.Column dataIndex="name" title="Name" />
                   <Table.Column dataIndex="directory" title="Directory" />
                   <Table.Column dataIndex="size" title="Size" render={(size: number) => formatBytes(size)} />
+                  <Table.Column
+                    title="Actions"
+                    width={70}
+                    render={(_, iso: { name: string; path: string }) => (
+                      <Dropdown
+                        menu={{
+                          items: [
+                            { key: "rename", label: "Rename" },
+                            { key: "delete", label: "Delete", danger: true },
+                          ],
+                          onClick: ({ key }) => {
+                            if (key === "rename") {
+                              renameForm.setFieldsValue({ path: iso.path, new_name: iso.name });
+                              setRenameModalOpen(true);
+                            } else if (key === "delete") {
+                              Modal.confirm({
+                                title: `Delete ${iso.name}?`,
+                                content: "This removes the file from disk — not just bhyad's listing.",
+                                okButtonProps: { danger: true },
+                                okText: "Delete",
+                                onOk: () => deleteIso.mutate(iso.path),
+                              });
+                            }
+                          },
+                        }}
+                      >
+                        <Button size="small" icon={<MoreOutlined />} />
+                      </Dropdown>
+                    )}
+                  />
                 </Table>
                 <Space style={{ marginTop: 8 }}>
                   <Select
@@ -437,6 +471,36 @@ export function IsoLibrary() {
           Runs as a background job on the server — large ISOs can take a while; progress shows up in
           the Downloads table{hasActiveJob(jobs) ? " (polling every 3s)" : ""}.
         </Typography.Text>
+      </Modal>
+
+      <Modal
+        title="Rename ISO"
+        open={renameModalOpen}
+        onCancel={() => setRenameModalOpen(false)}
+        okText="Rename"
+        okButtonProps={{ loading: renameIso.isPending }}
+        onOk={async () => {
+          const values = await renameForm.validateFields();
+          renameIso.mutate(values, {
+            onSuccess: () => {
+              setRenameModalOpen(false);
+              renameForm.resetFields();
+            },
+          });
+        }}
+      >
+        <Form form={renameForm} layout="vertical">
+          <Form.Item name="path" hidden>
+            <Input />
+          </Form.Item>
+          <Form.Item
+            label="New name"
+            name="new_name"
+            rules={[{ required: true, pattern: /^[^/]+\.iso$/i, message: "must end with .iso, no slashes" }]}
+          >
+            <Input placeholder="ubuntu-24.04.iso" />
+          </Form.Item>
+        </Form>
       </Modal>
 
       <Modal
