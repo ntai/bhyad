@@ -87,7 +87,11 @@ export function VmShow() {
         </Descriptions.Item>
         <Descriptions.Item label="Load">
           <TextField
-            value={vm?.cpu_percent === null || vm?.cpu_percent === undefined ? "-" : `${Math.round(vm.cpu_percent)}%`}
+            value={
+              vm?.cpu_percent === null || vm?.cpu_percent === undefined
+                ? "-"
+                : `${Math.round(vm.cpu_percent)}% of 1 core (${Math.round(vm.cpu_percent / (Number(vm.cpu) || 1))}% of ${vm.cpu} vCPUs)`
+            }
           />
         </Descriptions.Item>
         <Descriptions.Item label="Memory">

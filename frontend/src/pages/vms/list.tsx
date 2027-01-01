@@ -65,24 +65,31 @@ export function VmList() {
         <Table.Column
           dataIndex="cpu_percent"
           title="Load"
-          render={(cpuPercent: VmSummary["cpu_percent"]) =>
-            cpuPercent === null ? (
-              "-"
-            ) : (
-              <Tooltip title={`${Math.round(cpuPercent)}%`}>
+          render={(cpuPercent: VmSummary["cpu_percent"], vm: VmSummary) => {
+            if (cpuPercent === null) return "-";
+            // cpu_percent is %-of-one-core (can run past 100 on a busy
+            // multi-vCPU guest) — the bar/color need to show load relative
+            // to this guest's OWN allocated capacity (vcpu count * 100),
+            // not raw %, or a guest with several idle cores and one busy
+            // one looks "fully loaded" when it's mostly idle.
+            const vcpuCount = Number(vm.cpu) || 1;
+            const capacityPercent = cpuPercent / vcpuCount;
+            return (
+              <Tooltip title={`${Math.round(cpuPercent)}% of 1 core — ${Math.round(capacityPercent)}% of ${vcpuCount} vCPUs`}>
                 <div style={{ width: 48, height: 8, borderRadius: 4, background: "#f0f0f0" }}>
                   <div
                     style={{
-                      width: `${Math.min(100, cpuPercent)}%`,
+                      width: `${Math.min(100, capacityPercent)}%`,
                       height: "100%",
                       borderRadius: 4,
-                      background: cpuPercent >= 80 ? "#ff4d4f" : cpuPercent >= 40 ? "#fa8c16" : "#52c41a",
+                      background:
+                        capacityPercent >= 80 ? "#ff4d4f" : capacityPercent >= 40 ? "#fa8c16" : "#52c41a",
                     }}
                   />
                 </div>
               </Tooltip>
-            )
-          }
+            );
+          }}
         />
         <Table.Column dataIndex="memory" title="Memory" />
         <Table.Column dataIndex="loader" title="Loader" />
