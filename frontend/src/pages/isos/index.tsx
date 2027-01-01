@@ -26,6 +26,7 @@ import {
   UploadOutlined,
 } from "@ant-design/icons";
 import {
+  isoDownloadUrl,
   useIsoDirectories,
   useIsoFiles,
   useDownloadJobs,
@@ -77,6 +78,7 @@ export function IsoLibrary() {
   const { data: jobs } = useDownloadJobs();
   const { addDirectory, removeDirectory, upload, startDownload, deleteIso, renameIso } = useIsoMutations();
   const { data: pxeIsos } = usePxeIsos();
+  const pxeIsoFilenames = new Set((pxeIsos ?? []).map((p) => p.filename));
   const { data: importJobs } = useDiskImportJobs();
   const importDisk = useDiskImportMutation();
 
@@ -261,32 +263,48 @@ export function IsoLibrary() {
                   <Table.Column
                     title="Actions"
                     width={70}
-                    render={(_, iso: { name: string; path: string }) => (
-                      <Dropdown
-                        menu={{
-                          items: [
-                            { key: "rename", label: "Rename" },
-                            { key: "delete", label: "Delete", danger: true },
-                          ],
-                          onClick: ({ key }) => {
-                            if (key === "rename") {
-                              renameForm.setFieldsValue({ path: iso.path, new_name: iso.name });
-                              setRenameModalOpen(true);
-                            } else if (key === "delete") {
-                              modal.confirm({
-                                title: `Delete ${iso.name}?`,
-                                content: "This removes the file from disk — not just bhyad's listing.",
-                                okButtonProps: { danger: true },
-                                okText: "Delete",
-                                onOk: () => deleteIso.mutate(iso.path),
-                              });
-                            }
-                          },
-                        }}
-                      >
-                        <Button size="small" icon={<MoreOutlined />} />
-                      </Dropdown>
-                    )}
+                    render={(_, iso: { name: string; path: string }) => {
+                      // Renaming one of these out from under the PXE ISOs
+                      // table's exact-filename "already downloaded" check
+                      // would make a real file look missing — blocked
+                      // here too (app.storage.isos.rename_iso), not just
+                      // in this menu.
+                      const isPxeIso = pxeIsoFilenames.has(iso.name);
+                      return (
+                        <Dropdown
+                          menu={{
+                            items: [
+                              { key: "download", label: "Download" },
+                              {
+                                key: "rename",
+                                label: "Rename",
+                                disabled: isPxeIso,
+                                title: isPxeIso ? "Delete and re-download instead of renaming a PXE ISO" : undefined,
+                              },
+                              { key: "delete", label: "Delete", danger: true },
+                            ],
+                            onClick: ({ key }) => {
+                              if (key === "download") {
+                                window.open(isoDownloadUrl(iso.path), "_blank");
+                              } else if (key === "rename") {
+                                renameForm.setFieldsValue({ path: iso.path, new_name: iso.name });
+                                setRenameModalOpen(true);
+                              } else if (key === "delete") {
+                                modal.confirm({
+                                  title: `Delete ${iso.name}?`,
+                                  content: "This removes the file from disk — not just bhyad's listing.",
+                                  okButtonProps: { danger: true },
+                                  okText: "Delete",
+                                  onOk: () => deleteIso.mutate(iso.path),
+                                });
+                              }
+                            },
+                          }}
+                        >
+                          <Button size="small" icon={<MoreOutlined />} />
+                        </Dropdown>
+                      );
+                    }}
                   />
                 </Table>
                 <Space style={{ marginTop: 8 }}>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..auth import User, require_operator, require_viewer
@@ -89,6 +90,18 @@ def rename_iso(
     except isos.IsoError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return IsoFileOut(**vars(iso))
+
+
+@router.get("/file")
+def download_iso_file(
+    path: str, user: User = Depends(require_viewer), session: Session = Depends(get_session)
+) -> FileResponse:
+    directories = isos.list_iso_directories(session)
+    try:
+        target = isos.resolve_iso_path(directories, path)
+    except isos.IsoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
 
 @router.post("/upload", response_model=IsoFileOut, status_code=201)

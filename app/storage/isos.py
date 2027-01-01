@@ -7,6 +7,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from ..config import get_settings
 from ..models import IsoDirectory
 from . import jobs as jobs_storage
 
@@ -66,12 +67,12 @@ def list_isos(directories: list[str]) -> list[IsoFile]:
     return isos
 
 
-def _resolve_iso_path(directories: list[str], path: str) -> Path:
+def resolve_iso_path(directories: list[str], path: str) -> Path:
     """path comes from the file list the frontend already has (an
     IsoFileOut.path), but it's still user-supplied on the way back in —
     re-check it's actually a .iso file directly inside one of the
     configured directories (not some arbitrary host path) before
-    deleting or renaming it."""
+    deleting, renaming, or serving it for download."""
     target = Path(path)
     if str(target.parent) not in directories:
         raise IsoError(f"{path!r} is not inside a configured ISO directory")
@@ -85,7 +86,7 @@ def delete_iso(directories: list[str], path: str) -> None:
     — same as detach_disk's own delete_file option, deleting a file any
     other reference to it is the caller's responsibility, not something
     re-derived here from every guest's config on every delete."""
-    target = _resolve_iso_path(directories, path)
+    target = resolve_iso_path(directories, path)
     target.unlink()
 
 
@@ -95,7 +96,17 @@ def rename_iso(directories: list[str], path: str, new_name: str) -> IsoFile:
     if not new_name.lower().endswith(".iso"):
         raise IsoError("new name must end with .iso")
 
-    target = _resolve_iso_path(directories, path)
+    target = resolve_iso_path(directories, path)
+    # The PXE ISOs table (see api/isos.py's get_pxe_isos) detects
+    # "already downloaded" by exact filename match against the ISO
+    # library — renaming one out from under it would make a real file
+    # look not-yet-downloaded, inviting a confusing duplicate download.
+    # Enforced here, not just hidden in the UI, so this can't be done by
+    # calling the API directly either.
+    pxe_filenames = {p.filename for p in get_settings().pxe_isos}
+    if target.name in pxe_filenames:
+        raise IsoError(f"{target.name!r} is a known PXE ISO — delete and re-download instead of renaming it")
+
     new_path = target.parent / new_name
     if new_path.exists():
         raise IsoError(f"{new_name!r} already exists in {str(target.parent)!r}")

@@ -11,6 +11,14 @@ function errorDetail(err: unknown): string {
 
 type IsoFileOut = { name: string; directory: string; path: string; size: number };
 
+// A plain navigation/new-tab link, not a fetch — the session cookie goes
+// along automatically (same-origin), and the endpoint's
+// Content-Disposition: attachment makes the browser save it rather than
+// try to navigate to it.
+export function isoDownloadUrl(path: string): string {
+  return `${API_URL}/api/isos/file?path=${encodeURIComponent(path)}`;
+}
+
 // openapi-fetch wraps the Fetch API, which has no usable upload-progress
 // signal — XMLHttpRequest's upload.onprogress is the one thing that
 // actually fires as the bytes go out, so this one call is raw XHR

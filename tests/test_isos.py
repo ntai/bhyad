@@ -148,6 +148,25 @@ def test_rename_iso_rejects_non_iso_new_name(tmp_path):
         isos.rename_iso([str(tmp_path)], str(iso_path), "new.txt")
 
 
+def test_rename_iso_rejects_a_known_pxe_iso(tmp_path, monkeypatch):
+    iso_path = tmp_path / "netboot.xyz.iso"
+    iso_path.write_bytes(b"x")
+    fake_settings = dataclasses.replace(
+        config_module.get_settings(),
+        pxe_isos=[
+            config_module.PxeIsoConfig(
+                label="netboot.xyz (menu)", url="https://boot.netboot.xyz/ipxe/netboot.xyz.iso",
+                filename="netboot.xyz.iso",
+            )
+        ],
+    )
+    monkeypatch.setattr(isos, "get_settings", lambda: fake_settings)
+
+    with pytest.raises(isos.IsoError, match="known PXE ISO"):
+        isos.rename_iso([str(tmp_path)], str(iso_path), "renamed.iso")
+    assert iso_path.exists()
+
+
 def test_rename_iso_rejects_existing_target(tmp_path):
     iso_path = tmp_path / "old.iso"
     iso_path.write_bytes(b"x")
@@ -256,6 +275,30 @@ def test_api_add_and_list_directories_and_isos(tmp_path):
     assert resp.json() == [
         {"name": "freebsd.iso", "directory": str(tmp_path), "path": str(tmp_path / "freebsd.iso"), "size": 10}
     ]
+
+
+def test_api_download_iso_file(tmp_path):
+    (tmp_path / "freebsd.iso").write_bytes(b"x" * 10)
+    token = make_token(["vm-operator"])
+    client.post(
+        "/api/isos/directories", json={"path": str(tmp_path)}, headers={"Authorization": f"Bearer {token}"}
+    )
+
+    resp = client.get(
+        "/api/isos/file", params={"path": str(tmp_path / "freebsd.iso")}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    assert resp.content == b"x" * 10
+    assert 'filename="freebsd.iso"' in resp.headers["content-disposition"]
+
+
+def test_api_download_iso_file_outside_configured_directory_is_409(tmp_path):
+    (tmp_path / "freebsd.iso").write_bytes(b"x")
+    token = make_token(["vm-operator"])
+    resp = client.get(
+        "/api/isos/file", params={"path": str(tmp_path / "freebsd.iso")}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
 
 
 def test_api_delete_iso(tmp_path):
