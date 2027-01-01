@@ -292,30 +292,6 @@ export function IsoLibrary() {
                   <Button icon={<DownloadOutlined />} onClick={() => setDownloadModalOpen(true)}>
                     Download from URL
                   </Button>
-                  {(pxeIsos ?? []).map((p) => {
-                    const present = isoFiles?.some((iso) => iso.name === p.filename) ?? false;
-                    const canDownload = !present && (directories?.length ?? 0) > 0;
-                    return (
-                      <Button
-                        key={p.filename}
-                        icon={<DownloadOutlined />}
-                        disabled={!canDownload}
-                        loading={
-                          startDownload.isPending && startDownload.variables?.filename === p.filename
-                        }
-                        onClick={() => {
-                          if (!directories?.length) return;
-                          startDownload.mutate({
-                            url: p.url,
-                            directory: directories[0],
-                            filename: p.filename,
-                          });
-                        }}
-                      >
-                        {present ? `${p.label} already downloaded` : `Download ${p.label}`}
-                      </Button>
-                    );
-                  })}
                 </Space>
 
                 {(jobs?.length ?? 0) > 0 && (
@@ -347,6 +323,48 @@ export function IsoLibrary() {
                     </Table>
                   </>
                 )}
+
+                <Typography.Title level={5} style={{ marginTop: 32 }}>
+                  PXE ISOs
+                </Typography.Title>
+                <Typography.Paragraph type="secondary">
+                  Known-working netboot ISOs for PXE-via-CD-ROM boot-priority (see &quot;Attach
+                  ISO&quot; &gt; &quot;Boot from this ISO first&quot; on a VM).
+                </Typography.Paragraph>
+                <Table dataSource={pxeIsos} rowKey="filename" pagination={false} size="small">
+                  <Table.Column dataIndex="label" title="Label" />
+                  <Table.Column dataIndex="filename" title="Filename" />
+                  <Table.Column
+                    title="Action"
+                    width={160}
+                    render={(_, p: { label: string; url: string; filename: string }) => {
+                      const present = isoFiles?.some((iso) => iso.name === p.filename) ?? false;
+                      const canDownload = !present && (directories?.length ?? 0) > 0;
+                      return present ? (
+                        <Tag color="green">Downloaded</Tag>
+                      ) : (
+                        <Button
+                          size="small"
+                          icon={<DownloadOutlined />}
+                          disabled={!canDownload}
+                          loading={
+                            startDownload.isPending && startDownload.variables?.filename === p.filename
+                          }
+                          onClick={() => {
+                            if (!directories?.length) return;
+                            startDownload.mutate({
+                              url: p.url,
+                              directory: directories[0],
+                              filename: p.filename,
+                            });
+                          }}
+                        >
+                          Download
+                        </Button>
+                      );
+                    }}
+                  />
+                </Table>
               </>
             ),
           },
