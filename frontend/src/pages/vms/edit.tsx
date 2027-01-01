@@ -436,12 +436,14 @@ export function VmEditPage() {
         </>
       )}
 
-      <Typography.Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
-        Snapshots
-      </Typography.Title>
-      {vm && <Snapshots vmName={vm.name} running={running} />}
+      <div style={{ marginTop: 24, marginBottom: 24 }}>
+        <Typography.Title level={5} style={{ marginTop: 0, marginBottom: 8 }}>
+          Snapshots
+        </Typography.Title>
+        {vm && <Snapshots vmName={vm.name} running={running} />}
+      </div>
 
-      <Space align="center" style={{ marginTop: 24, marginBottom: 8 }}>
+      <Space align="center" style={{ marginTop: 0, marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>
           Networks
         </Typography.Title>

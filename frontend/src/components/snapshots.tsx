@@ -15,7 +15,7 @@ export function Snapshots({ vmName, running }: { vmName: string; running: boolea
   }
   if (info && !info.supported) {
     return (
-      <Space direction="vertical">
+      <Space direction="vertical" style={{ width: "100%", display: "flex" }}>
         <Typography.Text type="secondary">
           Snapshots are unavailable: this VM's directory is not its own ZFS dataset.
         </Typography.Text>
