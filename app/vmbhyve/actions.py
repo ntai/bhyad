@@ -254,6 +254,7 @@ def deploy_preset_guest(
     packages: list[str],
     runcmd: list[str],
     public_url: str | None = None,
+    os_family: str = "",
 ) -> None:
     """Create a guest from an already-downloaded cloud image instead of a
     blank disk: copies base_image_path (a cached, pre-converted raw image
@@ -272,7 +273,12 @@ def deploy_preset_guest(
     ISO gets one extra runcmd entry that POSTs the guest's own MAC/IP to
     POST /api/vms/{name}/phone-home, checked against that same token
     (the guest has no bhyad user credentials for a normal bearer token).
-    None (the default) skips this entirely — no token, no extra runcmd."""
+    None (the default) skips this entirely — no token, no extra runcmd.
+
+    os_family (preset.os_family, e.g. "ubuntu"/"debian"/"freebsd") only
+    affects that phone-home runcmd's own discovery script — see
+    cloud_init._phone_home_runcmd_entry — since FreeBSD guests have
+    neither /sys/class/net nor GNU hostname -I."""
     if not is_valid_name(name):
         raise VmActionError("deploy", name, "invalid guest name")
     if not _SIZE_RE.match(disk_size):
@@ -324,6 +330,7 @@ def deploy_preset_guest(
                 phone_home=(f"{public_url}/api/vms/{name}/phone-home", phone_home_token)
                 if public_url
                 else None,
+                os_family=os_family,
             )
         except cloud_init.CloudInitError as exc:
             raise VmActionError("deploy", name, str(exc)) from exc

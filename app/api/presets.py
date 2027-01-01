@@ -135,6 +135,7 @@ def deploy_preset(
             packages=payload.packages,
             runcmd=payload.runcmd,
             public_url=settings.public_url,
+            os_family=preset.os_family,
         )
         actions.start_guest(session, payload.name)
     except actions.VmActionError as exc:

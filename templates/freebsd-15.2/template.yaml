@@ -1,0 +1,13 @@
+label: FreeBSD 15.2-RELEASE
+os_family: freebsd
+url: https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/amd64/Latest/FreeBSD-15.2-RELEASE-amd64-BASIC-CLOUDINIT-ufs.raw.xz
+filename: FreeBSD-15.2-RELEASE-amd64-BASIC-CLOUDINIT-ufs.raw.xz
+disk_size: 20G
+description: >-
+  Log in as user 'freebsd' — default password 'freebsd' (change it after
+  first login; there's no "key only, no password" mode like the Linux
+  templates) plus the SSH key you provide below. First boot is handled by
+  nuageinit, FreeBSD's own lightweight reimplementation of cloud-init; it
+  understands the same hostname/ssh_authorized_keys/packages/runcmd
+  manifest this form sends. Find the VM's IP from its VNC console (login
+  banner) or your router's DHCP leases; bhyad doesn't show it yet.

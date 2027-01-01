@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,55 @@ def test_run_download_job_marks_error_when_conversion_fails(session, settings, m
     refreshed = cloud_images.get_job(session, job.id)
     assert refreshed.status == "error"
     assert "bad image" in refreshed.error
+
+
+_HAS_XZ_AND_QEMU_IMG = shutil.which("xz") is not None and shutil.which("qemu-img") is not None
+
+
+def test_decompress_if_needed_passes_through_non_xz_content(tmp_path):
+    src = tmp_path / "plain.src"
+    src.write_bytes(b"not-xz-data")
+
+    assert cloud_images._decompress_if_needed(src) == src
+
+
+@pytest.mark.skipif(not shutil.which("xz"), reason="xz not installed on this host")
+def test_decompress_if_needed_decompresses_xz_content(tmp_path):
+    import subprocess
+
+    original = tmp_path / "disk.raw"
+    original.write_bytes(b"raw-disk-bytes" * 64)
+    compressed = tmp_path / "disk.raw.src"
+    compressed.write_bytes(subprocess.run(["xz", "-c", str(original)], capture_output=True).stdout)
+
+    result = cloud_images._decompress_if_needed(compressed)
+
+    assert result != compressed
+    assert result.read_bytes() == original.read_bytes()
+
+
+@pytest.mark.skipif(not _HAS_XZ_AND_QEMU_IMG, reason="xz and/or qemu-img not installed on this host")
+def test_convert_to_raw_handles_an_xz_compressed_freebsd_style_source(tmp_path):
+    """FreeBSD's official VM-IMAGES (unlike Ubuntu/Debian's cloud images)
+    are only published .xz-compressed -- qemu-img can't read the
+    compressed stream directly, so _convert_to_raw has to decompress
+    first. Uses the real xz/qemu-img binaries end to end rather than
+    mocking either, same as test_cloud_init.py's real-mkisofs test."""
+    import subprocess
+
+    raw_content = b"raw-disk-bytes--" * 64  # qemu-img pads to a 512-byte sector boundary
+    original = tmp_path / "disk.raw"
+    original.write_bytes(raw_content)
+    src = tmp_path / "freebsd-15.2.src"
+    src.write_bytes(subprocess.run(["xz", "-c", str(original)], capture_output=True).stdout)
+    raw_out = tmp_path / "freebsd-15.2.raw"
+
+    cloud_images._convert_to_raw(src, raw_out)
+
+    assert raw_out.read_bytes() == raw_content
+    assert not src.exists()
+    assert not raw_out.with_name(raw_out.name + ".tmp").exists()
+    assert not raw_out.with_name(raw_out.name + ".src.decompressed").exists()
 
 
 def test_prune_old_jobs_keeps_only_most_recent_per_preset(session, settings):

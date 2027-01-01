@@ -51,6 +51,34 @@ def test_render_user_data_includes_phone_home_runcmd_when_given():
     assert "--data-urlencode" in doc
 
 
+def test_render_user_data_uses_freebsd_discovery_script_for_freebsd_os_family():
+    doc = cloud_init.render_user_data(
+        hostname="bsd1",
+        ssh_authorized_key="ssh-ed25519 AAAA me@laptop",
+        packages=[],
+        runcmd=[],
+        phone_home=("https://bhyad.example.com/api/vms/bsd1/phone-home", "tok-123"),
+        os_family="freebsd",
+    )
+
+    assert "ifconfig" in doc
+    assert "/sys/class/net" not in doc
+    assert "hostname -I" not in doc
+
+
+def test_render_user_data_uses_linux_discovery_script_by_default():
+    doc = cloud_init.render_user_data(
+        hostname="web1",
+        ssh_authorized_key="ssh-ed25519 AAAA me@laptop",
+        packages=[],
+        runcmd=[],
+        phone_home=("https://bhyad.example.com/api/vms/web1/phone-home", "tok-123"),
+    )
+
+    assert "/sys/class/net" in doc
+    assert "ifconfig" not in doc
+
+
 def test_render_user_data_omits_phone_home_when_not_given():
     doc = cloud_init.render_user_data(
         hostname="web1", ssh_authorized_key="ssh-ed25519 AAAA me@laptop", packages=[], runcmd=[]

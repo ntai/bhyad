@@ -139,16 +139,45 @@ def list_jobs(session: Session) -> list[DownloadJobView]:
     return [_to_view(job) for job in jobs_storage.list_jobs(session, _KIND)]
 
 
+_XZ_MAGIC = b"\xfd7zXZ\x00"
+
+
+def _decompress_if_needed(src_path: Path) -> Path:
+    """Sniffs for xz's magic bytes rather than trusting the URL's own
+    extension — FreeBSD's official VM-IMAGES are published .xz-compressed
+    only (https://download.freebsd.org/releases/VM-IMAGES/), unlike
+    Ubuntu/Debian's plain qcow2 cloud images, so qemu-img would otherwise
+    fail to recognize the compressed stream as any known disk format.
+    Returns src_path itself, untouched, for anything that isn't xz."""
+    with open(src_path, "rb") as f:
+        if f.read(len(_XZ_MAGIC)) != _XZ_MAGIC:
+            return src_path
+    decompressed = src_path.with_name(src_path.name + ".decompressed")
+    with open(decompressed, "wb") as out:
+        result = subprocess.run(
+            ["xz", "-dc", str(src_path)], stdout=out, stderr=subprocess.PIPE, timeout=_QEMU_IMG_TIMEOUT
+        )
+    if result.returncode != 0:
+        decompressed.unlink(missing_ok=True)
+        raise CloudImageError(f"xz decompress failed: {result.stderr.decode(errors='replace').strip()}")
+    return decompressed
+
+
 def _convert_to_raw(src_path: Path, raw_path: Path) -> None:
     """qemu-img autodetects the source format (qcow2 either way — Ubuntu's
     cloud image is qcow2 despite its .img extension, Debian's is an
-    explicit .qcow2), so no format needs to be told upfront. Converts to a
-    .tmp sibling first so a crash/failure never leaves a half-written
-    file at raw_path looking like a valid cached image."""
+    explicit .qcow2; FreeBSD's is raw, post-decompression), so no format
+    needs to be told upfront. Converts to a .tmp sibling first so a
+    crash/failure never leaves a half-written file at raw_path looking
+    like a valid cached image."""
     tmp_raw = raw_path.with_name(raw_path.name + ".tmp")
+    decompressed_path: Path | None = None
     try:
+        convert_source = _decompress_if_needed(src_path)
+        if convert_source != src_path:
+            decompressed_path = convert_source
         result = subprocess.run(
-            ["qemu-img", "convert", "-O", "raw", str(src_path), str(tmp_raw)],
+            ["qemu-img", "convert", "-O", "raw", str(convert_source), str(tmp_raw)],
             capture_output=True,
             text=True,
             timeout=_QEMU_IMG_TIMEOUT,
@@ -158,6 +187,8 @@ def _convert_to_raw(src_path: Path, raw_path: Path) -> None:
         tmp_raw.rename(raw_path)
     finally:
         tmp_raw.unlink(missing_ok=True)
+        if decompressed_path is not None:
+            decompressed_path.unlink(missing_ok=True)
         # Only the converted raw image is cached long-term — the
         # downloaded qcow2 is pure intermediate state, whether conversion
         # just succeeded or failed; either way the next attempt (if any)

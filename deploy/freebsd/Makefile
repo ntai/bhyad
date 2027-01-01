@@ -57,8 +57,10 @@ RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}fastapi>=0.115:www/py-fastapi@${PY_FLAVOR} \
 # Missing qemu-img specifically is what surfaced this gap — confirmed
 # the hard way on a fresh install with none of these preinstalled.
 # Everything else bhyad calls (bhyve, bhyvectl, ifconfig, arp, ping,
-# ps, pgrep, sysctl, sysrc, zfs, zpool, geom, glabel, truncate) is
-# FreeBSD base system, not a port, so no RUN_DEPENDS needed for those.
+# ps, pgrep, sysctl, sysrc, zfs, zpool, geom, glabel, truncate, xz —
+# the last one decompresses FreeBSD's own .xz-only cloud images before
+# qemu-img convert, see app/storage/cloud_images.py) is FreeBSD base
+# system, not a port, so no RUN_DEPENDS needed for those.
 
 USES=		python:3.12+
 USE_GITHUB=	yes
