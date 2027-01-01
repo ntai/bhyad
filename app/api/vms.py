@@ -502,6 +502,18 @@ def _snapshot_list(session: Session, name: str) -> SnapshotList:
     )
 
 
+@router.post("/{name}/convert-to-dataset", response_model=SnapshotList)
+def convert_to_dataset(
+    name: str, user: User = Depends(require_operator), session: Session = Depends(get_session)
+) -> SnapshotList:
+    _require_guest(session, name)
+    try:
+        actions.convert_guest_to_dataset(session, name)
+    except actions.VmActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _snapshot_list(session, name)
+
+
 @router.get("/{name}/snapshots", response_model=SnapshotList)
 def get_snapshots(
     name: str, user: User = Depends(require_viewer), session: Session = Depends(get_session)

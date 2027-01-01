@@ -59,5 +59,13 @@ export function useSnapshots(name: string) {
     ...options("Snapshot deleted"),
   });
 
-  return { query, create, rollback, remove };
+  const convertToDataset = useMutation({
+    mutationFn: async () =>
+      unwrap(
+        await apiClient.POST("/api/vms/{name}/convert-to-dataset", { params: { path: { name } } }),
+      ),
+    ...options("Converted to its own ZFS dataset"),
+  });
+
+  return { query, create, rollback, remove, convertToDataset };
 }

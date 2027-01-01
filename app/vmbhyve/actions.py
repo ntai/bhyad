@@ -1191,6 +1191,29 @@ def _snapshot_target(session: Session, action: str, name: str) -> tuple[Path, st
     return guest_dir, dataset
 
 
+def convert_guest_to_dataset(session: Session, name: str) -> None:
+    """Retroactively makes an already-existing guest's directory its own
+    ZFS dataset (see zfs.convert_to_dataset), enabling snapshots for a
+    guest that didn't get one automatically at creation time -- e.g. one
+    from before this existed, or whose datastore wasn't ZFS-backed at
+    the time. Requires the guest stopped: it moves the guest's own files
+    aside and back while converting, which isn't safe while bhyve has
+    any of them open."""
+    if not is_valid_name(name):
+        raise VmActionError("convert-to-dataset", name, "invalid guest name")
+    row = storage_guests.get_guest(session, name)
+    if row is None:
+        raise VmActionError("convert-to-dataset", name, "guest not found")
+    guest_dir = Path(row.datastore_path) / name
+    guest = load_guest(session, name)
+    if guest is not None and guest.status == GuestStatus.RUNNING:
+        raise VmActionError("convert-to-dataset", name, "guest is running — stop it first")
+    try:
+        zfs.convert_to_dataset(guest_dir)
+    except zfs.ZfsError as exc:
+        raise VmActionError("convert-to-dataset", name, str(exc)) from exc
+
+
 def snapshot_info(session: Session, name: str) -> tuple[bool, list[zfs.Snapshot], list[str]]:
     """(supported, snapshots, disks a snapshot does not cover)."""
     row = storage_guests.get_guest(session, name)

@@ -6,7 +6,7 @@ import { formatBytes } from "../utils/format";
 const defaultName = () => new Date().toISOString().slice(0, 19).replace("T", "_");
 
 export function Snapshots({ vmName, running }: { vmName: string; running: boolean }) {
-  const { query, create, rollback, remove } = useSnapshots(vmName);
+  const { query, create, rollback, remove, convertToDataset } = useSnapshots(vmName);
   const [name, setName] = useState("");
   const info = query.data;
 
@@ -15,9 +15,24 @@ export function Snapshots({ vmName, running }: { vmName: string; running: boolea
   }
   if (info && !info.supported) {
     return (
-      <Typography.Text type="secondary">
-        Snapshots are unavailable: this VM's directory is not its own ZFS dataset.
-      </Typography.Text>
+      <Space direction="vertical">
+        <Typography.Text type="secondary">
+          Snapshots are unavailable: this VM's directory is not its own ZFS dataset.
+        </Typography.Text>
+        <Popconfirm
+          title={`Convert ${vmName} to its own ZFS dataset?`}
+          description="Moves its files aside and back while converting -- needs it stopped."
+          onConfirm={() => convertToDataset.mutate()}
+          disabled={running}
+        >
+          <Button size="small" disabled={running} loading={convertToDataset.isPending}>
+            Convert to dataset
+          </Button>
+        </Popconfirm>
+        {running && (
+          <Typography.Text type="secondary">Stop the VM first to convert it.</Typography.Text>
+        )}
+      </Space>
     );
   }
 

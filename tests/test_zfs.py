@@ -15,6 +15,7 @@ class FakeZfs:
     """Just enough of the zfs command to exercise app.vmbhyve.zfs."""
 
     def __init__(self, root: Path):
+        self.root = root
         self.datasets = {"tank/vm": root}
         self.snapshots: list[tuple[str, str, int]] = []  # dataset, name, txg
         self.commands: list[list[str]] = []
@@ -24,9 +25,24 @@ class FakeZfs:
         self.commands.append(list(args))
         verb, target = args[0], args[-1]
         if verb == "create":
-            parent, _, name = target.rpartition("/")
-            self.datasets[target] = self.datasets[parent] / name
-            self.datasets[target].mkdir()
+            mountpoint_override = None
+            if "-o" in args:
+                opt = args[args.index("-o") + 1]
+                if opt.startswith("mountpoint="):
+                    mountpoint_override = Path(opt.split("=", 1)[1])
+            if mountpoint_override is not None:
+                self.datasets[target] = mountpoint_override
+            else:
+                parent, _, name = target.rpartition("/")
+                # A pool's own root dataset is never explicitly `create`d in
+                # these tests (same as real zfs — it exists once the pool
+                # does) — synthesize a mountpoint for one the first time
+                # something's created directly under it (e.g. <pool>/bhyad),
+                # scoped under the test's own sandbox rather than a real
+                # absolute path this process can't actually write to.
+                parent_mountpoint = self.datasets.get(parent, self.root / "_pool_root" / parent)
+                self.datasets[target] = parent_mountpoint / name
+            self.datasets[target].mkdir(parents=True, exist_ok=True)
         elif verb == "snapshot":
             dataset, _, name = target.partition("@")
             self.txg += 1
@@ -78,12 +94,59 @@ def test_new_guest_dir_is_a_dataset(fake, tmp_path):
     assert "tank/vm/web" in fake.datasets
 
 
-def test_plain_directory_when_datastore_is_not_a_dataset(fake, tmp_path):
+def test_detached_dataset_when_the_datastore_itself_is_not_one(fake, tmp_path):
+    """The datastore directory isn't a dataset's own mountpoint, but it's
+    still physically on a real pool (tank, via tank/vm's mountpoint being
+    an ancestor) — the guest should still get its own dataset, just a
+    detached one under <pool>/bhyad rather than a nested child."""
     other = tmp_path / "plain"
     other.mkdir()
     zfs.create_guest_dir(other, "web")
     assert (other / "web").is_dir()
-    assert list(fake.datasets) == ["tank/vm"]
+    assert fake.datasets["tank/bhyad/web"] == other / "web"
+
+
+def test_plain_directory_when_nothing_is_zfs_backed_at_all(monkeypatch, tmp_path):
+    monkeypatch.setattr(zfs, "_zfs", lambda *a, **k: (_ for _ in ()).throw(zfs.ZfsError("no zfs here")))
+    zfs.create_guest_dir(tmp_path, "web")
+    assert (tmp_path / "web").is_dir()
+
+
+def test_convert_to_dataset_is_a_noop_if_already_one(fake, tmp_path):
+    zfs.create_guest_dir(tmp_path.resolve(), "web")
+    before = dict(fake.datasets)
+    assert zfs.convert_to_dataset(tmp_path.resolve() / "web") == "tank/vm/web"
+    assert fake.datasets == before
+
+
+def test_convert_to_dataset_rejects_a_missing_directory(fake, tmp_path):
+    with pytest.raises(zfs.ZfsError, match="does not exist"):
+        zfs.convert_to_dataset(tmp_path / "ghost")
+
+
+def test_convert_to_dataset_preserves_existing_content_as_a_child(fake, tmp_path):
+    guest_dir = tmp_path.resolve() / "web"
+    guest_dir.mkdir()
+    (guest_dir / "disk0.img").write_text("data")
+
+    dataset = zfs.convert_to_dataset(guest_dir)
+
+    assert dataset == "tank/vm/web"
+    assert (guest_dir / "disk0.img").read_text() == "data"
+    assert not guest_dir.with_name("web.bhyad-convert").exists()
+
+
+def test_convert_to_dataset_preserves_existing_content_detached(fake, tmp_path):
+    other = tmp_path / "plain"
+    other.mkdir()
+    guest_dir = other / "web"
+    guest_dir.mkdir()
+    (guest_dir / "disk0.img").write_text("data")
+
+    dataset = zfs.convert_to_dataset(guest_dir)
+
+    assert dataset == "tank/bhyad/web"
+    assert (guest_dir / "disk0.img").read_text() == "data"
 
 
 def test_plain_directory_guest_cannot_be_snapshotted(fake, db_session, tmp_path):
@@ -130,6 +193,39 @@ def test_rollback_refused_while_running(guest, db_session, monkeypatch):
     monkeypatch.setattr(guest_module, "_is_running", lambda name: True)
     with pytest.raises(actions.VmActionError, match="running"):
         actions.rollback_snapshot(db_session, "web", "s1")
+
+
+def test_convert_guest_to_dataset(fake, db_session, tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    other = root / "plain"
+    other.mkdir()
+    (other / "old").mkdir()
+    (other / "old" / "disk0.img").write_text("data")
+    insert_guest(db_session, "old", datastore_path=other)
+    monkeypatch.setattr(guest_module, "_is_running", lambda name: False)
+
+    assert actions.snapshot_info(db_session, "old") == (False, [], [])
+    actions.convert_guest_to_dataset(db_session, "old")
+
+    assert fake.datasets["tank/bhyad/old"] == other / "old"
+    assert (other / "old" / "disk0.img").read_text() == "data"
+    assert actions.snapshot_info(db_session, "old")[0] is True
+
+
+def test_convert_guest_to_dataset_refused_while_running(fake, db_session, tmp_path, monkeypatch):
+    other = tmp_path.resolve() / "plain"
+    other.mkdir()
+    (other / "old").mkdir()
+    insert_guest(db_session, "old", datastore_path=other)
+    monkeypatch.setattr(guest_module, "_is_running", lambda name: True)
+
+    with pytest.raises(actions.VmActionError, match="running"):
+        actions.convert_guest_to_dataset(db_session, "old")
+
+
+def test_convert_guest_to_dataset_missing_guest_raises(db_session):
+    with pytest.raises(actions.VmActionError, match="not found"):
+        actions.convert_guest_to_dataset(db_session, "ghost")
 
 
 def test_destroy_refuses_while_snapshots_exist(guest, db_session, fake):

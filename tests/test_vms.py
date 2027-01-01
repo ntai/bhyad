@@ -775,6 +775,53 @@ def test_update_disk_not_found_vm(datastore):
     assert resp.status_code == 404
 
 
+def test_convert_to_dataset_requires_operator_role(datastore):
+    token = make_token(["vm-viewer"])
+    resp = client.post(
+        "/api/vms/web1/convert-to-dataset", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 403
+
+
+def test_convert_to_dataset(datastore, monkeypatch):
+    captured = []
+
+    def fake_convert(session, name):
+        captured.append(name)
+
+    monkeypatch.setattr(actions, "convert_guest_to_dataset", fake_convert)
+    monkeypatch.setattr(
+        actions, "snapshot_info", lambda session, name: (True, [], [])
+    )
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/convert-to-dataset", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"supported": True, "snapshots": [], "uncovered_disks": []}
+    assert captured == ["web1"]
+
+
+def test_convert_to_dataset_conflict_surfaces_as_409(datastore, monkeypatch):
+    def fake_convert(session, name):
+        raise actions.VmActionError("convert-to-dataset", name, "guest is running — stop it first")
+
+    monkeypatch.setattr(actions, "convert_guest_to_dataset", fake_convert)
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/web1/convert-to-dataset", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 409
+
+
+def test_convert_to_dataset_not_found_vm(datastore):
+    token = make_token(["vm-operator"])
+    resp = client.post(
+        "/api/vms/missing/convert-to-dataset", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert resp.status_code == 404
+
+
 def test_add_network_requires_operator_role(datastore):
     token = make_token(["vm-viewer"])
     resp = client.post(
