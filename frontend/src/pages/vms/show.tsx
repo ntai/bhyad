@@ -8,7 +8,6 @@ import { vncUri } from "../../utils/vnc";
 import { formatBytes } from "../../utils/format";
 import { useVmAction } from "../../providers/actions";
 import { LocateIpButton } from "../../components/locate-ip-button";
-import { Snapshots } from "../../components/snapshots";
 import { VM_POLL_INTERVAL_MS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
@@ -166,11 +165,6 @@ export function VmShow() {
           }
         />
       </Table>
-
-      <Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
-        Snapshots
-      </Title>
-      {vm && <Snapshots vmName={vm.name} running={vm.status === "running"} />}
 
       <Title level={5} style={{ marginTop: 24 }}>
         Guest config

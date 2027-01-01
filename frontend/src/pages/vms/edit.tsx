@@ -48,6 +48,7 @@ import { MemorySizeInput } from "../../components/memory-size-input";
 import { DiskSizeInput } from "../../components/disk-size-input";
 import { DirectoryPicker, splitPath } from "../../components/directory-picker";
 import { LocateIpButton } from "../../components/locate-ip-button";
+import { Snapshots } from "../../components/snapshots";
 import { DISK_TYPES, GRAPHICS_RESOLUTIONS } from "../../providers/constants";
 
 type VmDetail = components["schemas"]["VmDetail"];
@@ -434,6 +435,11 @@ export function VmEditPage() {
           </Table>
         </>
       )}
+
+      <Typography.Title level={5} style={{ marginTop: 24, marginBottom: 8 }}>
+        Snapshots
+      </Typography.Title>
+      {vm && <Snapshots vmName={vm.name} running={running} />}
 
       <Space align="center" style={{ marginTop: 24, marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>
