@@ -7,7 +7,7 @@
 # so pkg actually notices there's an update.
 PORTNAME=	bhyad
 PORTVERSION=	0.1.0
-PORTREVISION=	29
+PORTREVISION=	30
 CATEGORIES=	sysutils
 
 MAINTAINER=	naoyukitai@gmail.com
@@ -76,7 +76,7 @@ USE_RC_SUBR=	bhyad
 
 GH_ACCOUNT=	ntai
 GH_PROJECT=	bhyad
-GH_TAGNAME=	bc47ea75be7a2fd9ded9191d0eb5c09f7e8a5a5c
+GH_TAGNAME=	782d0814be4352f9e4b548205275c05a0376141d
 
 NO_ARCH=	yes
 
