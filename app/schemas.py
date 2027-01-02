@@ -568,3 +568,63 @@ class SnapshotList(BaseModel):
 
 class SnapshotCreate(BaseModel):
     name: str
+
+
+class JailSummary(BaseModel):
+    name: str
+    status: GuestStatus
+    release: str
+    ip4_addr: str
+    switch: str
+    autostart: bool
+
+    @classmethod
+    def from_jail(cls, jail) -> JailSummary:
+        return cls(
+            name=jail.name,
+            status=jail.status,
+            release=jail.release,
+            ip4_addr=jail.ip4_addr,
+            switch=jail.switch,
+            autostart=jail.autostart,
+        )
+
+
+class JailCreate(BaseModel):
+    name: str
+    release: str
+    ip4_addr: str
+    switch: str
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        if not is_valid_name(value):
+            raise ValueError("invalid jail name")
+        return value
+
+
+class JailReleaseOut(BaseModel):
+    release: str
+    cached: bool
+    size_bytes: int | None = None
+
+
+class JailReleaseDownloadJobOut(BaseModel):
+    id: str
+    release: str
+    status: str
+    bytes_downloaded: int
+    total_bytes: int | None
+    error: str | None
+
+    @classmethod
+    def from_job(cls, job) -> JailReleaseDownloadJobOut:
+        return cls(
+            id=job.id,
+            release=job.release,
+            status=job.status,
+            bytes_downloaded=job.bytes_downloaded,
+            total_bytes=job.total_bytes,
+            error=job.error,
+        )

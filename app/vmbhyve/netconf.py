@@ -70,6 +70,23 @@ def destroy_tap(tap: str) -> None:
     subprocess.run(["ifconfig", tap, "destroy"], capture_output=True, timeout=10)
 
 
+def add_bridge_alias(switch_name: str, ip4_cidr: str) -> None:
+    """Gives a (non-VNET) jail network access by adding its static IP as
+    an alias directly on the switch's own bridge interface, rather than
+    creating a dedicated device per jail the way create_tap does for a
+    VM -- a classic jail shares the host's network stack outright, so it
+    doesn't need one. ip4_cidr is "address/prefix", e.g.
+    "192.168.10.50/24" (ifconfig alias needs the prefix to compute the
+    broadcast address correctly)."""
+    bridge = switch_interface(switch_name)
+    _run(["ifconfig", bridge, "alias", ip4_cidr])
+
+
+def remove_bridge_alias(switch_name: str, ip4_cidr: str) -> None:
+    bridge = switch_interface(switch_name)
+    subprocess.run(["ifconfig", bridge, "-alias", ip4_cidr.split("/")[0]], capture_output=True, timeout=10)
+
+
 def bridge_members(bridge: str) -> list[str]:
     output = subprocess.run(
         ["ifconfig", bridge], capture_output=True, text=True, timeout=10

@@ -110,6 +110,36 @@ class GuestRecord(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
+class JailRecord(Base):
+    """A native FreeBSD jail's own config -- deliberately a separate table
+    from GuestRecord rather than a kind-discriminated extension of it:
+    GuestRecord carries several bhyve-only fields (loader, uuid,
+    uefi_vars, graphics_enabled, graphics_res, xhci_mouse) that are
+    meaningless for a jail, and a jail needs its own fields (release,
+    ip4_addr) with no VM analog -- overloading one table would just mean
+    a lot of permanently-null columns either way. No JailDisk/JailNetwork
+    child tables (yet): a jail root is a plain directory tree, not a set
+    of indexed disk/network attachments, so there's no child-table
+    flush-ordering/cascade-delete concern to replicate from
+    GuestRecord's children.
+
+    name is the primary key, same rationale as GuestRecord's (one jail
+    root per name, enforced by guest.is_valid_name plus the filesystem,
+    no rename operation anywhere)."""
+
+    __tablename__ = "jails"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    datastore_path: Mapped[str] = mapped_column(String, nullable=False)
+    release: Mapped[str] = mapped_column(String, nullable=False)
+    ip4_addr: Mapped[str] = mapped_column(String, nullable=False)
+    switch: Mapped[str] = mapped_column(String, nullable=False)
+    autostart: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    extra_conf: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
 class GuestDisk(Base):
     """One disk{N} entry belonging to a GuestRecord. size_bytes is
     deliberately not stored here — it's a live stat() of the backing

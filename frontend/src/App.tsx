@@ -6,6 +6,7 @@ import {
   DesktopOutlined,
   HddOutlined,
   ClusterOutlined,
+  ContainerOutlined,
   RocketOutlined,
   SettingOutlined,
   TeamOutlined,
@@ -30,6 +31,7 @@ import routerProvider, {
 import { VmList, VmShow, VmCreatePage, VmEditPage } from "./pages/vms";
 import { IsoLibrary } from "./pages/isos";
 import { PresetsPage } from "./pages/presets";
+import { JailsPage } from "./pages/jails";
 import { SwitchList } from "./pages/switches";
 import { SettingsPage } from "./pages/settings";
 import { UsersPage } from "./pages/users";
@@ -45,6 +47,9 @@ import { AUTH_BACKEND } from "./providers/constants";
 // Loaded on demand: the terminal and VNC libraries are only needed here.
 const VmConsole = lazy(() =>
   import("./pages/vms/console").then((m) => ({ default: m.VmConsole })),
+);
+const JailConsole = lazy(() =>
+  import("./pages/jails/console").then((m) => ({ default: m.JailConsole })),
 );
 
 // The Users page manages Keycloak accounts via its Admin API — meaningless
@@ -83,6 +88,11 @@ function App() {
                     name: "presets",
                     list: "/templates",
                     meta: { label: "Templates", icon: <RocketOutlined /> },
+                  },
+                  {
+                    name: "jails",
+                    list: "/jails",
+                    meta: { label: "Jails", icon: <ContainerOutlined /> },
                   },
                   {
                     name: "isos",
@@ -144,6 +154,15 @@ function App() {
                       />
                     </Route>
                     <Route path="/templates" element={<PresetsPage />} />
+                    <Route path="/jails" element={<JailsPage />} />
+                    <Route
+                      path="/jails/console/:id"
+                      element={
+                        <Suspense fallback={null}>
+                          <JailConsole />
+                        </Suspense>
+                      }
+                    />
                     <Route path="/storage" element={<IsoLibrary />} />
                     <Route path="/switches" element={<SwitchList />} />
                     <Route path="/settings" element={<SettingsPage />} />

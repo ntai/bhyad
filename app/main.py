@@ -14,6 +14,8 @@ from .api.console import router as console_router
 from .api.disks import router as disks_router
 from .api.host import router as host_router
 from .api.isos import router as isos_router
+from .api.jails import _releases_router as jail_releases_router
+from .api.jails import router as jails_router
 from .api.presets import router as presets_router
 from .api.settings import router as settings_router
 from .api.switches import router as switches_router
@@ -91,6 +93,8 @@ app.include_router(host_router)
 app.include_router(disks_router)
 app.include_router(settings_router)
 app.include_router(users_router)
+app.include_router(jails_router)
+app.include_router(jail_releases_router)
 
 init_db()
 

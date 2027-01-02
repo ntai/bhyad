@@ -99,6 +99,27 @@ def start(name: str, device_path: str) -> None:
     capture.thread.start()
 
 
+def start_fd(name: str, fd: int) -> None:
+    """Same as start(), but for a caller that already has an open,
+    already-raw-mode fd in hand -- a jail shell console's (see
+    app/api/jails.py) jexec pty master, rather than a device path
+    serial_log should open and raw-mode itself. Deliberately a separate
+    function rather than a refactor of start() itself: zero risk of
+    changing start()'s own (VM nmdm) behavior, at the cost of a few
+    duplicated lines."""
+    stop(name)
+    stop_r, stop_w = os.pipe()
+    capture = _Capture(
+        fd=fd,
+        stop_r=stop_r,
+        stop_w=stop_w,
+        thread=threading.Thread(target=_read_loop, args=(name, fd, stop_r), daemon=True),
+    )
+    with _lock:
+        _captures[name] = capture
+    capture.thread.start()
+
+
 def stop(name: str) -> None:
     """Signals the capture thread (if any) to stop and waits for it to
     actually finish -- so by the time this returns, a fresh start() for
