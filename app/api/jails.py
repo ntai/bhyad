@@ -158,6 +158,16 @@ def get_download_jobs(
     return [JailReleaseDownloadJobOut.from_job(j) for j in jail_releases.list_jobs(session)]
 
 
+@_releases_router.get("/download-jobs/{job_id}", response_model=JailReleaseDownloadJobOut)
+def get_download_job(
+    job_id: str, session=Depends(get_session), user: User = Depends(require_viewer)
+) -> JailReleaseDownloadJobOut:
+    job = jail_releases.get_job(session, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"no such job: {job_id!r}")
+    return JailReleaseDownloadJobOut.from_job(job)
+
+
 @_releases_router.delete("/{release}/cache", response_model=JailReleaseOut)
 def purge_release(
     release: str, session=Depends(get_session), user: User = Depends(require_operator)

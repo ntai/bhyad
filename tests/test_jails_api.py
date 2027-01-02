@@ -249,6 +249,13 @@ def test_api_download_release_job_lifecycle(jail_settings, monkeypatch):
     assert resp.status_code == 200
     assert any(j["id"] == job_id for j in resp.json())
 
+    resp = client.get(f"/api/jail-releases/download-jobs/{job_id}", headers=_viewer())
+    assert resp.status_code == 200
+    assert resp.json()["id"] == job_id
+
+    resp = client.get("/api/jail-releases/download-jobs/nonexistent", headers=_viewer())
+    assert resp.status_code == 404
+
 
 def test_api_download_release_rejects_already_cached(jail_settings, real_release_tarball):
     _cache_release(jail_settings, real_release_tarball)

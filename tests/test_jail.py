@@ -63,6 +63,46 @@ def test_create_jail_extracts_tarball_and_inserts_row(db_session, tmp_path, real
     assert row.autostart is False
 
 
+def test_create_jail_copies_host_resolv_conf(db_session, tmp_path, real_release_tarball, monkeypatch):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    fake_resolv_conf = tmp_path / "host-resolv.conf"
+    fake_resolv_conf.write_text("nameserver 192.168.10.1\n")
+    monkeypatch.setattr(vmjail, "_HOST_RESOLV_CONF", fake_resolv_conf)
+
+    vmjail.create_jail(
+        db_session,
+        tmp_path,
+        "web1",
+        release="14.5-RELEASE",
+        ip4_addr="192.168.10.50/24",
+        switch="public",
+        base_tarball_path=real_release_tarball,
+    )
+
+    jail_dir = vmjail.jail_root(tmp_path, "web1")
+    assert (jail_dir / "etc" / "resolv.conf").read_text() == "nameserver 192.168.10.1\n"
+
+
+def test_create_jail_skips_resolv_conf_if_host_has_none(
+    db_session, tmp_path, real_release_tarball, monkeypatch
+):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    monkeypatch.setattr(vmjail, "_HOST_RESOLV_CONF", tmp_path / "does-not-exist")
+
+    vmjail.create_jail(
+        db_session,
+        tmp_path,
+        "web1",
+        release="14.5-RELEASE",
+        ip4_addr="192.168.10.50/24",
+        switch="public",
+        base_tarball_path=real_release_tarball,
+    )
+
+    jail_dir = vmjail.jail_root(tmp_path, "web1")
+    assert not (jail_dir / "etc" / "resolv.conf").exists()
+
+
 def test_create_jail_rejects_invalid_name(db_session, tmp_path, real_release_tarball):
     with pytest.raises(vmjail.JailActionError, match="invalid"):
         vmjail.create_jail(

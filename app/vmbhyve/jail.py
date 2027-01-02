@@ -29,6 +29,9 @@ from .guest import GuestStatus, is_valid_name
 _JAILS_SUBDIR = ".jails"
 _JLS_TIMEOUT = 5
 _JAIL_TIMEOUT = 120
+# A module-level constant rather than a hardcoded literal inline so
+# tests can monkeypatch it to a throwaway fixture file.
+_HOST_RESOLV_CONF = Path("/etc/resolv.conf")
 
 
 class JailActionError(RuntimeError):
@@ -118,6 +121,17 @@ def create_jail(
 
         rc_conf = jail_dir / "etc" / "rc.conf"
         rc_conf.write_text(f'hostname="{name}"\nsendmail_enable="NONE"\nsyslogd_flags="-ss"\n')
+
+        # A classic (non-VNET) jail shares the host's network stack, but
+        # NOT its /etc/resolv.conf -- that file lives inside the jail's
+        # own root, and base.txz ships none. Without this, DNS fails
+        # inside the jail (confirmed the hard way: `pkg bootstrap` inside
+        # a fresh jail failed with "Transient resolver failure" until
+        # this was copied in). Best-effort: a host with no resolv.conf
+        # of its own (unlikely, but not impossible) just leaves the
+        # jail without one too, same as it would be on the host itself.
+        if _HOST_RESOLV_CONF.is_file():
+            (jail_dir / "etc" / "resolv.conf").write_bytes(_HOST_RESOLV_CONF.read_bytes())
 
         jail = JailRecord(
             name=name,
