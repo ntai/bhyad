@@ -120,6 +120,92 @@ def test_api_create_jail_requires_operator(jail_settings, real_release_tarball):
     assert resp.status_code == 403
 
 
+def test_api_create_dhcp_jail(jail_settings, real_release_tarball, monkeypatch):
+    _cache_release(jail_settings, real_release_tarball)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    resp = client.post(
+        "/api/jails",
+        json={"name": "web1", "release": "14.5-RELEASE", "use_dhcp": True, "switch": "public"},
+        headers=_operator(),
+    )
+
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["use_dhcp"] is True
+    assert body["ip4_addr"] is None
+
+
+def test_api_create_jail_rejects_ip_and_dhcp_together(jail_settings, real_release_tarball, monkeypatch):
+    _cache_release(jail_settings, real_release_tarball)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    resp = client.post(
+        "/api/jails",
+        json={
+            "name": "web1",
+            "release": "14.5-RELEASE",
+            "ip4_addr": "192.168.10.50/24",
+            "use_dhcp": True,
+            "switch": "public",
+        },
+        headers=_operator(),
+    )
+
+    assert resp.status_code == 409
+
+
+def test_api_update_jail_switches_to_dhcp(jail_settings, real_release_tarball, monkeypatch):
+    _cache_release(jail_settings, real_release_tarball)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    client.post(
+        "/api/jails",
+        json={"name": "web1", "release": "14.5-RELEASE", "ip4_addr": "192.168.10.50/24", "switch": "public"},
+        headers=_operator(),
+    )
+
+    resp = client.patch("/api/jails/web1", json={"use_dhcp": True}, headers=_operator())
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["use_dhcp"] is True
+    assert body["ip4_addr"] is None
+
+
+def test_api_update_jail_changes_ip(jail_settings, real_release_tarball, monkeypatch):
+    _cache_release(jail_settings, real_release_tarball)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    client.post(
+        "/api/jails",
+        json={"name": "web1", "release": "14.5-RELEASE", "ip4_addr": "192.168.10.50/24", "switch": "public"},
+        headers=_operator(),
+    )
+
+    resp = client.patch("/api/jails/web1", json={"ip4_addr": "192.168.10.60/24"}, headers=_operator())
+
+    assert resp.status_code == 200
+    assert resp.json()["ip4_addr"] == "192.168.10.60/24"
+
+
+def test_api_update_jail_unknown_404(jail_settings):
+    resp = client.patch("/api/jails/does-not-exist", json={"ip4_addr": "192.168.10.60/24"}, headers=_operator())
+    assert resp.status_code == 404
+
+
+def test_api_update_jail_requires_operator(jail_settings, real_release_tarball, monkeypatch):
+    _cache_release(jail_settings, real_release_tarball)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    client.post(
+        "/api/jails",
+        json={"name": "web1", "release": "14.5-RELEASE", "ip4_addr": "192.168.10.50/24", "switch": "public"},
+        headers=_operator(),
+    )
+
+    resp = client.patch("/api/jails/web1", json={"use_dhcp": True}, headers=_non_operator())
+
+    assert resp.status_code == 403
+
+
 def test_api_get_unknown_jail_404(jail_settings):
     resp = client.get("/api/jails/does-not-exist", headers=_viewer())
     assert resp.status_code == 404
@@ -208,7 +294,12 @@ def test_api_stop_jail_success(jail_settings, real_release_tarball, monkeypatch)
     monkeypatch.setattr(netconf, "remove_bridge_alias", lambda switch, cidr: None)
 
     def fake_run(argv, **kwargs):
-        state["running"] = False
+        # Only the actual `jail -r` call flips "running" -- load_jail's
+        # own live_ip4_addr lookup (via jexec) also goes through this
+        # same patched subprocess.run and must not trip the state over
+        # on its own.
+        if argv[:2] == ["jail", "-r"]:
+            state["running"] = False
         return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(vmjail.subprocess, "run", fake_run)
@@ -293,8 +384,10 @@ def test_shell_console_unavailable_when_not_running(jail_settings, monkeypatch):
         status=vmjail.GuestStatus.STOPPED,
         release="14.5-RELEASE",
         ip4_addr="192.168.10.50/24",
+        use_dhcp=False,
         switch="public",
         autostart=False,
+        live_ip4_addr=None,
     )
     monkeypatch.setattr(vmjail, "load_jail", lambda session, name: info)
     assert _close_code(SHELL, headers=_operator()) == 4409

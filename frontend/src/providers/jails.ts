@@ -6,6 +6,7 @@ import { VM_POLL_INTERVAL_MS } from "./constants";
 import type { components } from "../types/openapi";
 
 type JailCreate = components["schemas"]["JailCreate"];
+type JailUpdate = components["schemas"]["JailUpdate"];
 
 function errorDetail(err: unknown): string {
   return (err as { detail?: string })?.detail ?? "Request failed";
@@ -79,6 +80,13 @@ export function useJailMutations() {
     onError,
   });
 
+  const update = useMutation({
+    mutationFn: async ({ name, payload }: { name: string; payload: JailUpdate }) =>
+      unwrap(await apiClient.PATCH("/api/jails/{name}", { params: { path: { name } }, body: payload })),
+    onSuccess: invalidate,
+    onError,
+  });
+
   const start = useMutation({
     mutationFn: async (name: string) =>
       unwrap(await apiClient.POST("/api/jails/{name}/start", { params: { path: { name } } })),
@@ -128,5 +136,5 @@ export function useJailMutations() {
     onError,
   });
 
-  return { create, start, stop, destroy, downloadRelease, purgeRelease };
+  return { create, update, start, stop, destroy, downloadRelease, purgeRelease };
 }

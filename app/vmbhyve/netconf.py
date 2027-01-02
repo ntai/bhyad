@@ -70,6 +70,31 @@ def destroy_tap(tap: str) -> None:
     subprocess.run(["ifconfig", tap, "destroy"], capture_output=True, timeout=10)
 
 
+def create_epair(guest_name: str, index: int, switch_name: str) -> tuple[str, str]:
+    """Create an epair(4) pair for a VNET jail (see jail.py's DHCP mode)
+    -- same role as create_tap for a VM's virtio-net, but a jail needs
+    both ends: the 'a' side stays on the host, attached to the switch's
+    bridge exactly like a tap would be; the 'b' side is handed into the
+    jail's own vnet (jail -c ... vnet.interface=<b_side>), where it gets
+    DHCP'd from inside. Returns (a_side, b_side)."""
+    a_side = _run(["ifconfig", "epair", "create"])  # e.g. "epair7a"
+    b_side = a_side[:-1] + "b"  # "epair7b" -- ifconfig epair create always names the pair a/b
+    _run(["ifconfig", a_side, "descr", f"vmnet/{guest_name}/{index}/{switch_name}", "group", "vm-port"])
+    bridge = switch_interface(switch_name)
+    _run(["ifconfig", bridge, "addm", a_side])
+    _run(["ifconfig", a_side, "up"])
+    return a_side, b_side
+
+
+def destroy_epair(a_side: str) -> None:
+    """Destroying either half destroys the whole pair -- including the
+    b_side even if it's currently inside a jail's vnet (FreeBSD reclaims
+    a jail's vnet interfaces back to the host's default vnet once the
+    jail itself is removed via `jail -r`, so by the time this runs --
+    always after that -- a_side is back in the host's own vnet too)."""
+    subprocess.run(["ifconfig", a_side, "destroy"], capture_output=True, timeout=10)
+
+
 def add_bridge_alias(switch_name: str, ip4_cidr: str) -> None:
     """Gives a (non-VNET) jail network access by adding its static IP as
     an alias directly on the switch's own bridge interface, rather than

@@ -1141,7 +1141,8 @@ export interface paths {
         delete: operations["destroy_jail_api_jails__name__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update Jail */
+        patch: operations["update_jail_api_jails__name__patch"];
         trace?: never;
     };
     "/api/jails/{name}/start": {
@@ -1221,6 +1222,23 @@ export interface paths {
         };
         /** Get Download Jobs */
         get: operations["get_download_jobs_api_jail_releases_download_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jail-releases/download-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Download Job */
+        get: operations["get_download_job_api_jail_releases_download_jobs__job_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1611,10 +1629,15 @@ export interface components {
             name: string;
             /** Release */
             release: string;
-            /** Ip4 Addr */
-            ip4_addr: string;
             /** Switch */
             switch: string;
+            /** Ip4 Addr */
+            ip4_addr?: string | null;
+            /**
+             * Use Dhcp
+             * @default false
+             */
+            use_dhcp: boolean;
         };
         /** JailReleaseDownloadJobOut */
         JailReleaseDownloadJobOut: {
@@ -1648,11 +1671,24 @@ export interface components {
             /** Release */
             release: string;
             /** Ip4 Addr */
-            ip4_addr: string;
+            ip4_addr: string | null;
+            /** Use Dhcp */
+            use_dhcp: boolean;
             /** Switch */
             switch: string;
             /** Autostart */
             autostart: boolean;
+            /** Live Ip4 Addr */
+            live_ip4_addr: string | null;
+        };
+        /** JailUpdate */
+        JailUpdate: {
+            /** Ip4 Addr */
+            ip4_addr?: string | null;
+            /** Use Dhcp */
+            use_dhcp?: boolean | null;
+            /** Switch */
+            switch?: string | null;
         };
         /** LocateIpResult */
         LocateIpResult: {
@@ -4312,6 +4348,41 @@ export interface operations {
             };
         };
     };
+    update_jail_api_jails__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JailUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JailSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_jail_api_jails__name__start_post: {
         parameters: {
             query?: never;
@@ -4441,6 +4512,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JailReleaseDownloadJobOut"][];
+                };
+            };
+        };
+    };
+    get_download_job_api_jail_releases_download_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JailReleaseDownloadJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

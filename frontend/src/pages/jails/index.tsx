@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { List } from "@refinedev/antd";
 import { Link } from "react-router";
 import {
@@ -8,6 +8,7 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Radio,
   Select,
   Space,
   Table,
@@ -20,6 +21,7 @@ import {
   CloudDownloadOutlined,
   CodeOutlined,
   DeleteOutlined,
+  EditOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   StopOutlined,
@@ -36,15 +38,28 @@ import { formatBytes } from "../../utils/format";
 
 type JailSummary = components["schemas"]["JailSummary"];
 type JailCreate = components["schemas"]["JailCreate"];
+type JailUpdate = components["schemas"]["JailUpdate"];
+
+type NetworkMode = "static" | "dhcp";
+
+type JailFormValues = {
+  name?: string;
+  release?: string;
+  switch: string;
+  mode: NetworkMode;
+  ip4_addr?: string;
+};
 
 export function JailsPage() {
   const { data: jails } = useJails();
   const { data: releases } = useJailReleases();
   const { data: jobs } = useJailReleaseDownloadJobs();
   const { data: switchList } = useSwitches();
-  const { create, start, stop, destroy, downloadRelease } = useJailMutations();
+  const { create, update, start, stop, destroy, downloadRelease } = useJailMutations();
   const [createOpen, setCreateOpen] = useState(false);
-  const [form] = Form.useForm<JailCreate>();
+  const [editingJail, setEditingJail] = useState<JailSummary | null>(null);
+  const [form] = Form.useForm<JailFormValues>();
+  const mode = Form.useWatch("mode", form);
 
   const switchTreeData = (switchList ?? []).map((sw) => ({
     title: `${sw.name} (${sw.bridge ?? "no bridge yet"})`,
@@ -55,13 +70,37 @@ export function JailsPage() {
   const jobForRelease = (release: string) =>
     jobs?.find((j) => j.release === release && (j.status === "pending" || j.status === "downloading"));
 
+  // Runs after the (destroyOnClose) modal/form has actually mounted for
+  // this jail, not at click time -- same reasoning as the Presets page's
+  // own prefill effect.
+  useEffect(() => {
+    if (!editingJail) return;
+    form.setFieldsValue({
+      switch: editingJail.switch,
+      mode: editingJail.use_dhcp ? "dhcp" : "static",
+      ip4_addr: editingJail.ip4_addr ?? undefined,
+    });
+  }, [editingJail, form]);
+
   const closeModal = () => {
     setCreateOpen(false);
+    setEditingJail(null);
     form.resetFields();
   };
 
-  const handleCreate = async (values: JailCreate) => {
-    await create.mutateAsync(values);
+  const handleSubmit = async (values: JailFormValues) => {
+    const networkFields = {
+      switch: values.switch,
+      use_dhcp: values.mode === "dhcp",
+      ip4_addr: values.mode === "static" ? values.ip4_addr : undefined,
+    };
+    if (editingJail) {
+      const payload: JailUpdate = networkFields;
+      await update.mutateAsync({ name: editingJail.name, payload });
+    } else {
+      const payload: JailCreate = { name: values.name!, release: values.release!, ...networkFields };
+      await create.mutateAsync(payload);
+    }
     closeModal();
   };
 
@@ -75,9 +114,10 @@ export function JailsPage() {
       )}
     >
       <Typography.Paragraph type="secondary">
-        Native FreeBSD jails — a plain (non-VNET) jail sharing the host's network stack via a
-        static IP alias on the chosen switch's bridge. Separate from bhyve VMs and from any
-        Bastille-managed jails on this host; bhyad never touches a jail it didn't create itself.
+        Native FreeBSD jails, either with a static IP alias on the chosen switch's bridge (a plain
+        non-VNET jail sharing the host's network stack) or DHCP (a VNET jail with its own dedicated
+        interface). Separate from bhyve VMs and from any Bastille-managed jails on this host; bhyad
+        never touches a jail it didn't create itself.
       </Typography.Paragraph>
       <Table dataSource={jails} rowKey="name" pagination={{ pageSize: 20, hideOnSinglePage: true }}>
         <Table.Column dataIndex="name" title="Name" />
@@ -89,12 +129,25 @@ export function JailsPage() {
           )}
         />
         <Table.Column dataIndex="release" title="Release" />
-        <Table.Column dataIndex="ip4_addr" title="IP" />
+        <Table.Column
+          title="IP"
+          render={(_, jail: JailSummary) => (
+            <Space size="small">
+              {jail.use_dhcp ? <Tag>DHCP</Tag> : <Typography.Text>{jail.ip4_addr}</Typography.Text>}
+              {jail.status === "running" && jail.live_ip4_addr && (
+                <Typography.Text type="secondary">→ {jail.live_ip4_addr}</Typography.Text>
+              )}
+            </Space>
+          )}
+        />
         <Table.Column dataIndex="switch" title="Switch" />
         <Table.Column
           title="Actions"
           render={(_, jail: JailSummary) => (
             <Space>
+              <Tooltip title="Edit network settings (takes effect on next start)">
+                <Button icon={<EditOutlined />} onClick={() => setEditingJail(jail)} />
+              </Tooltip>
               {jail.status === "running" ? (
                 <>
                   <Tooltip title="Shell console">
@@ -161,67 +214,57 @@ export function JailsPage() {
       )}
 
       <Modal
-        title="New Jail"
-        open={createOpen}
+        title={editingJail ? `Edit ${editingJail.name}` : "New Jail"}
+        open={createOpen || !!editingJail}
         onCancel={closeModal}
         onOk={() => form.submit()}
-        confirmLoading={create.isPending}
+        confirmLoading={create.isPending || update.isPending}
         destroyOnClose
       >
-        <Form form={form} layout="vertical" onFinish={handleCreate}>
-          <Form.Item
-            label="Name"
-            name="name"
-            rules={[{ required: true, pattern: /^[A-Za-z0-9_.-]+$/, message: "letters, digits, _ . - only" }]}
-          >
-            <Input placeholder="vaultwarden" />
-          </Form.Item>
-          <Form.Item
-            label="Release"
-            name="release"
-            rules={[{ required: true, message: "pick a release" }]}
-            tooltip="Not downloaded yet? Fetch it from the Storage page first, or use the download button below."
-          >
-            <Select
-              placeholder="Pick a release"
-              options={(releases ?? []).map((r) => ({
-                value: r.release,
-                label: r.cached ? r.release : `${r.release} (not downloaded)`,
-                disabled: !r.cached,
-              }))}
-              notFoundContent={
-                <Space direction="vertical" style={{ padding: 8 }}>
-                  {(releases ?? [])
-                    .filter((r) => !r.cached)
-                    .map((r) => (
-                      <Button
-                        key={r.release}
-                        size="small"
-                        icon={<CloudDownloadOutlined />}
-                        loading={!!jobForRelease(r.release) || downloadRelease.isPending}
-                        onClick={() => downloadRelease.mutate(r.release)}
-                      >
-                        Download {r.release}
-                      </Button>
-                    ))}
-                </Space>
-              }
-            />
-          </Form.Item>
-          <Form.Item
-            label="IP address"
-            name="ip4_addr"
-            tooltip="A static address this host owns, as address/prefix — e.g. 192.168.10.50/24. A non-VNET jail shares the host's network stack, so it can't DHCP."
-            rules={[
-              {
-                required: true,
-                pattern: /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/,
-                message: "e.g. 192.168.10.50/24",
-              },
-            ]}
-          >
-            <Input placeholder="192.168.10.50/24" />
-          </Form.Item>
+        <Form form={form} layout="vertical" onFinish={handleSubmit}>
+          {!editingJail && (
+            <>
+              <Form.Item
+                label="Name"
+                name="name"
+                rules={[{ required: true, pattern: /^[A-Za-z0-9_.-]+$/, message: "letters, digits, _ . - only" }]}
+              >
+                <Input placeholder="vaultwarden" />
+              </Form.Item>
+              <Form.Item
+                label="Release"
+                name="release"
+                rules={[{ required: true, message: "pick a release" }]}
+                tooltip="Not downloaded yet? Use the download button below."
+              >
+                <Select
+                  placeholder="Pick a release"
+                  options={(releases ?? []).map((r) => ({
+                    value: r.release,
+                    label: r.cached ? r.release : `${r.release} (not downloaded)`,
+                    disabled: !r.cached,
+                  }))}
+                  notFoundContent={
+                    <Space direction="vertical" style={{ padding: 8 }}>
+                      {(releases ?? [])
+                        .filter((r) => !r.cached)
+                        .map((r) => (
+                          <Button
+                            key={r.release}
+                            size="small"
+                            icon={<CloudDownloadOutlined />}
+                            loading={!!jobForRelease(r.release) || downloadRelease.isPending}
+                            onClick={() => downloadRelease.mutate(r.release)}
+                          >
+                            Download {r.release}
+                          </Button>
+                        ))}
+                    </Space>
+                  }
+                />
+              </Form.Item>
+            </>
+          )}
           <Form.Item label="Switch" name="switch" rules={[{ required: true, message: "pick a switch" }]}>
             <TreeSelect
               showSearch
@@ -230,6 +273,31 @@ export function JailsPage() {
               treeData={switchTreeData}
             />
           </Form.Item>
+          <Form.Item label="Network" name="mode" initialValue="static">
+            <Radio.Group
+              options={[
+                { label: "Static IP", value: "static" },
+                { label: "DHCP", value: "dhcp" },
+              ]}
+              optionType="button"
+            />
+          </Form.Item>
+          {mode !== "dhcp" && (
+            <Form.Item
+              label="IP address"
+              name="ip4_addr"
+              tooltip="A static address this host owns, as address/prefix — e.g. 192.168.10.50/24."
+              rules={[
+                {
+                  required: true,
+                  pattern: /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/,
+                  message: "e.g. 192.168.10.50/24",
+                },
+              ]}
+            >
+              <Input placeholder="192.168.10.50/24" />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </List>

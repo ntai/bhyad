@@ -18,7 +18,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, WebSocke
 from ..auth import User, require_operator, require_viewer
 from ..config import get_settings
 from ..db import get_session, get_session_factory
-from ..schemas import JailCreate, JailReleaseDownloadJobOut, JailReleaseOut, JailSummary
+from ..schemas import JailCreate, JailReleaseDownloadJobOut, JailReleaseOut, JailSummary, JailUpdate
 from ..storage import jail_releases
 from ..storage import jails as storage_jails
 from ..vmbhyve import jail as vmjail
@@ -58,6 +58,7 @@ def create_jail(
             payload.name,
             release=payload.release,
             ip4_addr=payload.ip4_addr,
+            use_dhcp=payload.use_dhcp,
             switch=payload.switch,
             base_tarball_path=jail_releases.tarball_path(settings, payload.release),
         )
@@ -79,6 +80,23 @@ def _require_jail(session, name: str):
 def get_jail(
     name: str, session=Depends(get_session), user: User = Depends(require_viewer)
 ) -> JailSummary:
+    return JailSummary.from_jail(_require_jail(session, name))
+
+
+@router.patch("/{name}", response_model=JailSummary)
+def update_jail(
+    name: str,
+    payload: JailUpdate,
+    session=Depends(get_session),
+    user: User = Depends(require_operator),
+) -> JailSummary:
+    _require_jail(session, name)
+    try:
+        vmjail.update_jail(
+            session, name, ip4_addr=payload.ip4_addr, use_dhcp=payload.use_dhcp, switch=payload.switch
+        )
+    except vmjail.JailActionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return JailSummary.from_jail(_require_jail(session, name))
 
 

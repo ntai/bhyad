@@ -130,6 +130,39 @@ def test_create_jail_rejects_bad_ip(db_session, tmp_path, real_release_tarball, 
         )
 
 
+def test_create_jail_rejects_ip_and_dhcp_together(db_session, tmp_path, real_release_tarball, monkeypatch):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+    with pytest.raises(vmjail.JailActionError, match="must not be set"):
+        vmjail.create_jail(
+            db_session,
+            tmp_path,
+            "web1",
+            release="14.5-RELEASE",
+            ip4_addr="192.168.10.50/24",
+            use_dhcp=True,
+            switch="public",
+            base_tarball_path=real_release_tarball,
+        )
+
+
+def test_create_jail_accepts_dhcp_with_no_ip(db_session, tmp_path, real_release_tarball, monkeypatch):
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    vmjail.create_jail(
+        db_session,
+        tmp_path,
+        "web1",
+        release="14.5-RELEASE",
+        use_dhcp=True,
+        switch="public",
+        base_tarball_path=real_release_tarball,
+    )
+
+    row = db_session.get(JailRecord, "web1")
+    assert row.use_dhcp is True
+    assert row.ip4_addr is None
+
+
 def test_create_jail_rejects_missing_tarball(db_session, tmp_path):
     with pytest.raises(vmjail.JailActionError, match="not downloaded yet"):
         vmjail.create_jail(
@@ -283,6 +316,50 @@ def test_start_jail_removes_bridge_alias_on_failure(db_session, monkeypatch):
     assert remove_calls == [("public", "192.168.10.50/24")]
 
 
+def test_start_jail_dhcp_mode_creates_epair_and_vnet_jail(db_session, tmp_path, monkeypatch):
+    _insert_jail_row(db_session, "web1", datastore_path=str(tmp_path), ip4_addr=None, use_dhcp=True)
+    monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
+    monkeypatch.setattr(netconf, "create_epair", lambda guest_name, index, switch: ("epair9a", "epair9b"))
+
+    run_calls = []
+
+    def fake_run(argv, **kwargs):
+        run_calls.append(argv)
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(vmjail.subprocess, "run", fake_run)
+
+    vmjail.start_jail(db_session, "web1")
+
+    assert len(run_calls) == 1
+    argv = run_calls[0]
+    assert argv[:2] == ["jail", "-c"]
+    assert "name=web1" in argv
+    assert "vnet" in argv
+    assert "vnet.interface=epair9b" in argv
+    assert not any(a.startswith("ip4.addr=") for a in argv)
+
+    rc_conf_d = vmjail.jail_root(tmp_path, "web1") / "etc" / "rc.conf.d" / "jail_network"
+    assert rc_conf_d.read_text() == 'ifconfig_epair9b="SYNCDHCP"\n'
+
+
+def test_start_jail_dhcp_mode_destroys_epair_on_failure(db_session, tmp_path, monkeypatch):
+    _insert_jail_row(db_session, "web1", datastore_path=str(tmp_path), ip4_addr=None, use_dhcp=True)
+    monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
+    monkeypatch.setattr(netconf, "create_epair", lambda guest_name, index, switch: ("epair9a", "epair9b"))
+    destroy_calls = []
+    monkeypatch.setattr(netconf, "destroy_epair", lambda a_side: destroy_calls.append(a_side))
+    monkeypatch.setattr(
+        vmjail.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(args=argv, returncode=1, stdout="", stderr="boom"),
+    )
+
+    with pytest.raises(vmjail.JailActionError, match="boom"):
+        vmjail.start_jail(db_session, "web1")
+    assert destroy_calls == ["epair9a"]
+
+
 def test_stop_jail_rejects_not_running(db_session, monkeypatch):
     _insert_jail_row(db_session, "web1")
     monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
@@ -309,6 +386,46 @@ def test_stop_jail_removes_jail_and_bridge_alias(db_session, monkeypatch):
 
     assert run_calls == [["jail", "-r", "web1"]]
     assert remove_calls == [("public", "192.168.10.50/24")]
+
+
+def test_stop_jail_dhcp_mode_destroys_epair(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1", ip4_addr=None, use_dhcp=True)
+    monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: True)
+    monkeypatch.setattr(vmjail, "_jail_vnet_interface", lambda name: "epair9b")
+    run_calls = []
+
+    def fake_run(argv, **kwargs):
+        run_calls.append(argv)
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(vmjail.subprocess, "run", fake_run)
+    destroy_calls = []
+    monkeypatch.setattr(netconf, "destroy_epair", lambda a_side: destroy_calls.append(a_side))
+
+    vmjail.stop_jail(db_session, "web1")
+
+    assert run_calls == [["jail", "-r", "web1"]]
+    assert destroy_calls == ["epair9a"]
+
+
+def test_stop_jail_dhcp_mode_tolerates_unknown_interface(db_session, monkeypatch):
+    """If the interface can't be determined (jexec failed, e.g.) stop
+    still proceeds -- an orphaned epair pair is a minor leak, not a
+    reason to block stopping the jail."""
+    _insert_jail_row(db_session, "web1", ip4_addr=None, use_dhcp=True)
+    monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: True)
+    monkeypatch.setattr(vmjail, "_jail_vnet_interface", lambda name: None)
+    monkeypatch.setattr(
+        vmjail.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(args=argv, returncode=0, stdout="", stderr=""),
+    )
+    destroy_calls = []
+    monkeypatch.setattr(netconf, "destroy_epair", lambda a_side: destroy_calls.append(a_side))
+
+    vmjail.stop_jail(db_session, "web1")
+
+    assert destroy_calls == []
 
 
 def test_destroy_jail_refuses_while_running(db_session, monkeypatch):
@@ -341,6 +458,7 @@ def test_destroy_jail_removes_row_and_directory(db_session, tmp_path, real_relea
 def test_load_jail_reports_status_from_is_jail_running(db_session, monkeypatch):
     _insert_jail_row(db_session, "web1")
     monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: True)
+    monkeypatch.setattr(vmjail, "_live_ip4", lambda name: "192.168.10.50")
 
     info = vmjail.load_jail(db_session, "web1")
 
@@ -348,7 +466,94 @@ def test_load_jail_reports_status_from_is_jail_running(db_session, monkeypatch):
     assert info.status == GuestStatus.RUNNING
     assert info.release == "14.5-RELEASE"
     assert info.ip4_addr == "192.168.10.50/24"
+    assert info.use_dhcp is False
     assert info.switch == "public"
+    assert info.live_ip4_addr == "192.168.10.50"
+
+
+def test_load_jail_live_ip4_is_none_while_stopped(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1")
+    monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
+
+    info = vmjail.load_jail(db_session, "web1")
+
+    assert info.live_ip4_addr is None
+
+
+def test_live_ip4_parses_first_non_loopback_inet_line(monkeypatch):
+    stdout = (
+        "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n"
+        "\tinet 127.0.0.1 netmask 0xff000000\n"
+        "epair9b: flags=8943<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500\n"
+        "\tinet 192.168.10.143 netmask 0xffffff00 broadcast 192.168.10.255\n"
+    )
+    monkeypatch.setattr(
+        vmjail.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(args=argv, returncode=0, stdout=stdout, stderr=""),
+    )
+    assert vmjail._live_ip4("web1") == "192.168.10.143"
+
+
+def test_jail_vnet_interface_skips_lo0(monkeypatch):
+    monkeypatch.setattr(
+        vmjail.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(args=argv, returncode=0, stdout="lo0 epair9b\n", stderr=""),
+    )
+    assert vmjail._jail_vnet_interface("web1") == "epair9b"
+
+
+def test_update_jail_switches_static_to_dhcp_clears_ip(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1")
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    vmjail.update_jail(db_session, "web1", use_dhcp=True)
+
+    row = db_session.get(JailRecord, "web1")
+    assert row.use_dhcp is True
+    assert row.ip4_addr is None
+
+
+def test_update_jail_switches_dhcp_to_static_requires_ip(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1", ip4_addr=None, use_dhcp=True)
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge0")
+
+    with pytest.raises(vmjail.JailActionError, match="not a valid IPv4"):
+        vmjail.update_jail(db_session, "web1", use_dhcp=False)
+
+    vmjail.update_jail(db_session, "web1", use_dhcp=False, ip4_addr="192.168.10.60/24")
+    row = db_session.get(JailRecord, "web1")
+    assert row.use_dhcp is False
+    assert row.ip4_addr == "192.168.10.60/24"
+
+
+def test_update_jail_changes_switch(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1")
+    monkeypatch.setattr(netconf, "switch_interface", lambda name: "bridge1")
+
+    vmjail.update_jail(db_session, "web1", switch="private")
+
+    row = db_session.get(JailRecord, "web1")
+    assert row.switch == "private"
+    assert row.ip4_addr == "192.168.10.50/24"  # unchanged
+
+
+def test_update_jail_rejects_unresolvable_switch(db_session, monkeypatch):
+    _insert_jail_row(db_session, "web1")
+
+    def fail(name):
+        raise netconf.NetworkError(f"no bridge found for switch {name!r}")
+
+    monkeypatch.setattr(netconf, "switch_interface", fail)
+
+    with pytest.raises(vmjail.JailActionError, match="no bridge found"):
+        vmjail.update_jail(db_session, "web1", switch="no-such-switch")
+
+
+def test_update_jail_rejects_unknown_name(db_session):
+    with pytest.raises(vmjail.JailActionError, match="no such jail"):
+        vmjail.update_jail(db_session, "does-not-exist", switch="public")
 
 
 def test_load_jail_returns_none_for_unknown_name(db_session):

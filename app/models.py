@@ -132,7 +132,11 @@ class JailRecord(Base):
     name: Mapped[str] = mapped_column(String, primary_key=True)
     datastore_path: Mapped[str] = mapped_column(String, nullable=False)
     release: Mapped[str] = mapped_column(String, nullable=False)
-    ip4_addr: Mapped[str] = mapped_column(String, nullable=False)
+    # Null exactly when use_dhcp is True -- a DHCP jail's actual leased
+    # address is never stored (it can change on every lease renewal),
+    # only ever queried live (see jail.py's _live_ip4).
+    ip4_addr: Mapped[str | None] = mapped_column(String, nullable=True)
+    use_dhcp: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     switch: Mapped[str] = mapped_column(String, nullable=False)
     autostart: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     extra_conf: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)

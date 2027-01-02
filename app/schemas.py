@@ -574,9 +574,11 @@ class JailSummary(BaseModel):
     name: str
     status: GuestStatus
     release: str
-    ip4_addr: str
+    ip4_addr: str | None
+    use_dhcp: bool
     switch: str
     autostart: bool
+    live_ip4_addr: str | None
 
     @classmethod
     def from_jail(cls, jail) -> JailSummary:
@@ -585,16 +587,19 @@ class JailSummary(BaseModel):
             status=jail.status,
             release=jail.release,
             ip4_addr=jail.ip4_addr,
+            use_dhcp=jail.use_dhcp,
             switch=jail.switch,
             autostart=jail.autostart,
+            live_ip4_addr=jail.live_ip4_addr,
         )
 
 
 class JailCreate(BaseModel):
     name: str
     release: str
-    ip4_addr: str
     switch: str
+    ip4_addr: str | None = None
+    use_dhcp: bool = False
 
     @field_validator("name")
     @classmethod
@@ -602,6 +607,12 @@ class JailCreate(BaseModel):
         if not is_valid_name(value):
             raise ValueError("invalid jail name")
         return value
+
+
+class JailUpdate(BaseModel):
+    ip4_addr: str | None = None
+    use_dhcp: bool | None = None
+    switch: str | None = None
 
 
 class JailReleaseOut(BaseModel):
