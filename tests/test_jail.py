@@ -342,8 +342,8 @@ def test_start_jail_dhcp_mode_creates_epair_and_vnet_jail(db_session, tmp_path, 
     assert "devfs_ruleset=100" in argv
     assert not any(a.startswith("ip4.addr=") for a in argv)
 
-    rc_conf_d = vmjail.jail_root(tmp_path, "web1") / "etc" / "rc.conf.d" / "jail_network"
-    assert rc_conf_d.read_text() == 'ifconfig_epair9b="SYNCDHCP"\n'
+    rc_conf_local = vmjail.jail_root(tmp_path, "web1") / "etc" / "rc.conf.local"
+    assert rc_conf_local.read_text() == 'ifconfig_epair9b="SYNCDHCP"\n'
 
 
 def test_start_jail_dhcp_mode_destroys_epair_on_failure(db_session, tmp_path, monkeypatch):

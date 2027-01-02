@@ -206,12 +206,19 @@ def start_jail(session: Session, name: str) -> None:
         # ruleset's own docstring) -- idempotent and safe on every
         # start, not just the first DHCP jail's.
         devfs_ruleset = netconf.ensure_bpf_devfs_ruleset()
-        # Rewritten on every start -- a fresh epair (and therefore a
-        # new interface name) is allocated each time, so last start's
-        # line would otherwise point at a now-nonexistent interface.
-        rc_conf_d = jail_dir / "etc" / "rc.conf.d"
-        rc_conf_d.mkdir(parents=True, exist_ok=True)
-        (rc_conf_d / "jail_network").write_text(f'ifconfig_{b_side}="SYNCDHCP"\n')
+        # Overwritten fresh on every start -- a new epair (and
+        # therefore a new interface name) is allocated each time, so a
+        # stale line would otherwise point at a now-nonexistent
+        # interface. /etc/rc.conf.local, not /etc/rc.conf.d/<anything>:
+        # the latter is only ever read by the rc.d script literally
+        # named that (e.g. /etc/rc.conf.d/netif) -- confirmed the hard
+        # way (an earlier "rc.conf.d/jail_network" file was silently
+        # never read by anything, so /etc/rc never even attempted DHCP
+        # automatically). rc.conf.local, unlike rc.conf.d/$name, is
+        # unconditionally sourced by every rc.d script's own
+        # load_rc_config call, same as the main /etc/rc.conf.
+        (jail_dir / "etc").mkdir(parents=True, exist_ok=True)
+        (jail_dir / "etc" / "rc.conf.local").write_text(f'ifconfig_{b_side}="SYNCDHCP"\n')
         argv = [*base_argv, "vnet", f"vnet.interface={b_side}", f"devfs_ruleset={devfs_ruleset}"]
         result = subprocess.run(argv, capture_output=True, text=True, timeout=_JAIL_TIMEOUT)
         if result.returncode != 0:
