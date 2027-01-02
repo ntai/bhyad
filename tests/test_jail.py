@@ -320,6 +320,8 @@ def test_start_jail_dhcp_mode_creates_epair_and_vnet_jail(db_session, tmp_path, 
     _insert_jail_row(db_session, "web1", datastore_path=str(tmp_path), ip4_addr=None, use_dhcp=True)
     monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
     monkeypatch.setattr(netconf, "create_epair", lambda guest_name, index, switch: ("epair9a", "epair9b"))
+    # Never actually write to this real host's /etc/devfs.rules from a test.
+    monkeypatch.setattr(netconf, "ensure_bpf_devfs_ruleset", lambda: 100)
 
     run_calls = []
 
@@ -337,6 +339,7 @@ def test_start_jail_dhcp_mode_creates_epair_and_vnet_jail(db_session, tmp_path, 
     assert "name=web1" in argv
     assert "vnet" in argv
     assert "vnet.interface=epair9b" in argv
+    assert "devfs_ruleset=100" in argv
     assert not any(a.startswith("ip4.addr=") for a in argv)
 
     rc_conf_d = vmjail.jail_root(tmp_path, "web1") / "etc" / "rc.conf.d" / "jail_network"
@@ -347,6 +350,7 @@ def test_start_jail_dhcp_mode_destroys_epair_on_failure(db_session, tmp_path, mo
     _insert_jail_row(db_session, "web1", datastore_path=str(tmp_path), ip4_addr=None, use_dhcp=True)
     monkeypatch.setattr(vmjail, "_is_jail_running", lambda name: False)
     monkeypatch.setattr(netconf, "create_epair", lambda guest_name, index, switch: ("epair9a", "epair9b"))
+    monkeypatch.setattr(netconf, "ensure_bpf_devfs_ruleset", lambda: 100)
     destroy_calls = []
     monkeypatch.setattr(netconf, "destroy_epair", lambda a_side: destroy_calls.append(a_side))
     monkeypatch.setattr(

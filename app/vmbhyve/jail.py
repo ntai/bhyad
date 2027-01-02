@@ -201,13 +201,18 @@ def start_jail(session: Session, name: str) -> None:
             a_side, b_side = netconf.create_epair(name, 0, jail.switch)
         except netconf.NetworkError as exc:
             raise JailActionError("start", name, str(exc)) from exc
+        # dhclient needs raw bpf(4) access to negotiate a lease, which
+        # no devfs ruleset unhides by default (see ensure_bpf_devfs_
+        # ruleset's own docstring) -- idempotent and safe on every
+        # start, not just the first DHCP jail's.
+        devfs_ruleset = netconf.ensure_bpf_devfs_ruleset()
         # Rewritten on every start -- a fresh epair (and therefore a
         # new interface name) is allocated each time, so last start's
         # line would otherwise point at a now-nonexistent interface.
         rc_conf_d = jail_dir / "etc" / "rc.conf.d"
         rc_conf_d.mkdir(parents=True, exist_ok=True)
         (rc_conf_d / "jail_network").write_text(f'ifconfig_{b_side}="SYNCDHCP"\n')
-        argv = [*base_argv, "vnet", f"vnet.interface={b_side}"]
+        argv = [*base_argv, "vnet", f"vnet.interface={b_side}", f"devfs_ruleset={devfs_ruleset}"]
         result = subprocess.run(argv, capture_output=True, text=True, timeout=_JAIL_TIMEOUT)
         if result.returncode != 0:
             netconf.destroy_epair(a_side)

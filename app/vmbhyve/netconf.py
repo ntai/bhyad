@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import re
 import subprocess
+from pathlib import Path
 
 _MEMBER_RE = re.compile(r"^\s*member:\s+(\S+)")
 # Public (no leading underscore) — app/host.py also uses this to tell a
@@ -84,6 +85,54 @@ def create_epair(guest_name: str, index: int, switch_name: str) -> tuple[str, st
     _run(["ifconfig", bridge, "addm", a_side])
     _run(["ifconfig", a_side, "up"])
     return a_side, b_side
+
+
+_DEVFS_RULES_PATH = Path("/etc/devfs.rules")
+# A DHCP jail's dhclient needs raw bpf(4) access to negotiate a lease
+# (see the "can't find free bpf" failure this fixes) -- FreeBSD hides
+# bpf* from jails by default (it's raw packet capture, a real privilege
+# to grant), and confirmed against /etc/defaults/devfs.rules that no
+# *built-in* ruleset unhides it even for vnet jails (devfsrules_jail_vnet
+# doesn't either) -- this has to be a custom one bhyad provisions itself.
+_BPF_RULESET_NAME = "bhyad_jail_vnet_dhcp"
+_BPF_RULESET_MIN_NUMBER = 100
+_RULESET_HEADER_RE = re.compile(r"^\[(\w+)=(\d+)\]")
+
+
+def ensure_bpf_devfs_ruleset() -> int:
+    """Idempotently ensures a devfs ruleset unhiding bpf* exists in
+    /etc/devfs.rules, appending one (never touching anything else
+    already in the file) if it's missing -- reusing its existing
+    number if bhyad's own named ruleset is already there, otherwise
+    picking the next number free starting at 100 (well above the
+    handful of low, system-reserved ruleset numbers FreeBSD's own
+    defaults file uses). Returns the ruleset number to pass as
+    jail(8)'s own devfs_ruleset=<N> parameter. Only ever called for a
+    DHCP-mode jail (see jail.py's start_jail) -- a static jail has no
+    interface of its own and never needs this."""
+    text = _DEVFS_RULES_PATH.read_text() if _DEVFS_RULES_PATH.is_file() else ""
+    existing_numbers: set[int] = set()
+    for line in text.splitlines():
+        m = _RULESET_HEADER_RE.match(line.strip())
+        if m is None:
+            continue
+        existing_numbers.add(int(m.group(2)))
+        if m.group(1) == _BPF_RULESET_NAME:
+            return int(m.group(2))
+
+    number = _BPF_RULESET_MIN_NUMBER
+    while number in existing_numbers:
+        number += 1
+
+    block = f"\n[{_BPF_RULESET_NAME}={number}]\nadd include $devfsrules_jail_vnet\nadd path 'bpf*' unhide\n"
+    with _DEVFS_RULES_PATH.open("a") as f:
+        f.write(block)
+    # Reprocesses /etc/devfs.rules into the kernel's ruleset table --
+    # additive and safe to rerun; doesn't touch any devfs mount already
+    # in use by an existing jail, only makes the new ruleset number
+    # available for the next one this start_jail call is about to create.
+    subprocess.run(["service", "devfs", "restart"], capture_output=True, timeout=10)
+    return number
 
 
 def destroy_epair(a_side: str) -> None:

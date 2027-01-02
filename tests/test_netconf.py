@@ -143,3 +143,54 @@ def test_locate_ip_by_mac_not_found(monkeypatch):
     monkeypatch.setattr(netconf, "_read_arp_table", lambda: {})
 
     assert netconf.locate_ip_by_mac("public", "58:9c:fc:08:4f:c5") is None
+
+
+def test_ensure_bpf_devfs_ruleset_creates_file_when_missing(tmp_path, monkeypatch):
+    rules_path = tmp_path / "devfs.rules"
+    monkeypatch.setattr(netconf, "_DEVFS_RULES_PATH", rules_path)
+    monkeypatch.setattr(netconf.subprocess, "run", _fake_run(""))
+
+    number = netconf.ensure_bpf_devfs_ruleset()
+
+    assert number == 100
+    text = rules_path.read_text()
+    assert f"[bhyad_jail_vnet_dhcp={number}]" in text
+    assert "add path 'bpf*' unhide" in text
+
+
+def test_ensure_bpf_devfs_ruleset_is_idempotent(tmp_path, monkeypatch):
+    rules_path = tmp_path / "devfs.rules"
+    monkeypatch.setattr(netconf, "_DEVFS_RULES_PATH", rules_path)
+    monkeypatch.setattr(netconf.subprocess, "run", _fake_run(""))
+
+    first = netconf.ensure_bpf_devfs_ruleset()
+    text_after_first = rules_path.read_text()
+    second = netconf.ensure_bpf_devfs_ruleset()
+
+    assert first == second == 100
+    assert rules_path.read_text() == text_after_first  # unchanged -- nothing appended twice
+
+
+def test_ensure_bpf_devfs_ruleset_never_overwrites_existing_content(tmp_path, monkeypatch):
+    rules_path = tmp_path / "devfs.rules"
+    rules_path.write_text("[someone_elses_ruleset=50]\nadd path 'nvme*' unhide\n")
+    monkeypatch.setattr(netconf, "_DEVFS_RULES_PATH", rules_path)
+    monkeypatch.setattr(netconf.subprocess, "run", _fake_run(""))
+
+    number = netconf.ensure_bpf_devfs_ruleset()
+
+    assert number == 100  # picks a free number above the floor, not 50 or 51
+    text = rules_path.read_text()
+    assert "[someone_elses_ruleset=50]" in text
+    assert "add path 'nvme*' unhide" in text
+
+
+def test_ensure_bpf_devfs_ruleset_picks_next_free_number_above_floor(tmp_path, monkeypatch):
+    rules_path = tmp_path / "devfs.rules"
+    rules_path.write_text("[something_else=100]\nadd hide\n")
+    monkeypatch.setattr(netconf, "_DEVFS_RULES_PATH", rules_path)
+    monkeypatch.setattr(netconf.subprocess, "run", _fake_run(""))
+
+    number = netconf.ensure_bpf_devfs_ruleset()
+
+    assert number == 101

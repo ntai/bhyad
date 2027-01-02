@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { List } from "@refinedev/antd";
 import { Link } from "react-router";
 import {
+  Alert,
   Button,
   Form,
   Input,
@@ -282,6 +283,15 @@ export function JailsPage() {
               optionType="button"
             />
           </Form.Item>
+          {mode === "dhcp" && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="DHCP grants this jail raw packet capture (bpf) on the host's network interface"
+              description="Needed for the jail's own DHCP client to negotiate a lease — the host's default jail isolation hides this otherwise. bhyad adds a one-time devfs rule for it automatically the first time a DHCP jail starts."
+            />
+          )}
           {mode !== "dhcp" && (
             <Form.Item
               label="IP address"
